@@ -1,13 +1,18 @@
+# pyright: strict
+
 from __future__ import annotations
 
-import hashlib
+from dataclasses import dataclass
+from pathlib import PurePosixPath
 import uuid
 from collections.abc import Sequence
-from typing import Any, override
+from typing import Any, Callable, Final, Iterator, NamedTuple, Type, TypedDict, override
 
 import networkx as nx
+import ome_zarr_models.v06.coordinate_transforms as ozm06ct
 
 from spatialdata.literals import TRANSFORM_KEY
+from spatialdata.models.types import ElementKey
 from spatialdata.transformations._graph.edges.ngff_aligned_edges import BaseTransformationEdge, SequenceEdge
 from spatialdata.transformations._graph.exceptions import (
     CannotRemoveCoordinateSystemError,
@@ -28,6 +33,263 @@ from spatialdata.transformations._graph.exceptions import (
 from spatialdata.transformations._graph.vert import CoordSystem
 
 
+@dataclass(frozen=True)
+class NgffCsPath:
+    group_path: Final[PurePosixPath]
+    name: Final[str]
+
+    def __post_init__(self) -> None:
+        assert not self.group_path.is_absolute()
+
+    def __str__(self) -> str:
+        return f"{self.__class__.__name__}(path={self.group_path}, name={self.name})"
+
+    def lives_under(self, other: NgffCsPath) -> bool:
+        if not self.group_path.is_relative_to(other.group_path):
+            return False
+        if self.group_path == other.group_path:
+            return False
+        return True
+
+    def lives_over(self, other: NgffCsPath) -> bool:
+        return other.lives_under(self)
+
+    def lives_in_same_level_as(self, other: NgffCsPath) -> bool:
+        return self.group_path == other.group_path
+
+
+@dataclass
+class UserCreated:
+    name: str
+
+@dataclass
+class FromElementAttrs:
+    name: str
+
+type Provenance = NgffCsPath | UserCreated | FromElementAttrs
+
+
+class CsVert:
+    id: Final[uuid.UUID]
+    coord_system: CoordSystem
+    provenance: Provenance
+
+    def __init__(self, cs: CoordSystem, provenance: Provenance) -> None:
+        self.id = uuid.uuid4()
+        self.coord_system = cs
+        self.provenance = provenance
+        super().__init__()
+
+    def __hash__(self) -> int:
+        return hash(self.id)
+
+    def __eq__(self, value: CsVert, /) -> bool: # pyright: ignore [reportIncompatibleMethodOverride]
+        if not isinstance(value, CsVert): # pyright: ignore [reportUnnecessaryIsInstance]
+            return False
+        return self.id == value.id
+
+    def __str__(self) -> str:
+        return f"CsVert(id={self.id}, coord_system={self.coord_system}, provenance={self.provenance})"
+
+    def to_ngff_cs(self) -> ozm06ct.CoordinateSystem:
+        return self.coord_system.to_model(name=self.name)
+
+    @property
+    def name(self) -> str:
+        return self.provenance.name
+
+    @property
+    def namespace(self) -> PurePosixPath:
+        match self.provenance:
+            case(NgffCsPath()):
+                return self.provenance.group_path
+            case(UserCreated()):
+                return PurePosixPath("")
+            case(FromElementAttrs()):
+                return PurePosixPath("") # FIXME: double check this
+
+    def to_ngff_cs_id(self, relative_to: PurePosixPath) -> ozm06ct.CoordinateSystemIdentifier:
+        ns = self.namespace.relative_to(relative_to)
+        return ozm06ct.CoordinateSystemIdentifier(
+            name=self.provenance.name,
+            path=None if ns == PurePosixPath("") else str(ns),
+        )
+
+@dataclass(frozen=True)
+class EdgeKey:
+    id: uuid.UUID
+
+    @classmethod
+    def create(cls) -> EdgeKey:
+        return EdgeKey(id=uuid.uuid4())
+
+class EdgeAttrs(TypedDict): # NOTE: TypedDict because networkx uses dicts
+    name: str | None
+    transform: BaseTransformationEdge
+
+class Edge(NamedTuple):
+    origin: CsVert
+    target: CsVert
+    attrs: EdgeAttrs
+    key: EdgeKey
+
+    def __hash__(self) -> int:
+        return hash((self.origin, self.target))
+
+    def points_down_ngff_hierarchy(self) -> bool:
+        if not isinstance(self.origin.provenance, NgffCsPath):
+            return False
+        if not isinstance(self.target.provenance, NgffCsPath):
+            return False
+        return self.origin.provenance.lives_over(self.target.provenance)
+
+    def points_up_ngff_hierarchy(self) -> bool:
+        if not isinstance(self.origin.provenance, NgffCsPath):
+            return False
+        if not isinstance(self.target.provenance, NgffCsPath):
+            return False
+        return self.target.provenance.lives_over(self.origin.provenance)
+
+    def is_horizontal_in_ngff(self) -> bool:
+        "Returns true is edge is from an NGFF hierachy and doesn't point up or down the tree"
+        if not isinstance(self.origin.provenance, NgffCsPath):
+            return False
+        if not isinstance(self.target.provenance, NgffCsPath):
+            return False
+        return self.origin.provenance.lives_in_same_level_as(self.target.provenance)
+
+    def to_model(self, relative_to: PurePosixPath) -> ozm06ct.AnyTransform:
+        input = self.origin.to_ngff_cs_id(relative_to)
+        output = self.target.to_ngff_cs_id(relative_to)
+        return self.attrs["transform"].to_ngff_transform(
+            name=self.attrs["name"],
+            input=input,
+            output=output,
+        )
+
+    def vert_that_isnt(self, vert: CsVert) -> CsVert:
+        if self.origin == vert:
+            return self.target
+        if self.target == vert:
+            return self.origin
+        raise ValueError(f"Edge does not contain {vert}")
+
+type VertFilter = Callable[[CsVert, TransformationGraph], bool]
+
+class Verts:
+    def __init__(self, verts: Iterator[CsVert], graph: TransformationGraph, filters: Sequence[VertFilter]) -> None:
+        self.verts = verts
+        self.graph = graph
+        self.filters: Sequence[VertFilter] = filters
+        super().__init__()
+
+    def __iter__(self) -> Verts:
+        return self
+
+    def __next__(self) -> CsVert:
+        for vert in self.verts:
+            if all(f(vert, self.graph) for f in self.filters):
+                return vert
+        raise StopIteration()
+
+    def filter(self, filter: Callable[[CsVert, TransformationGraph], bool]) -> Verts:
+        return Verts(verts=self.verts, graph=self.graph, filters=[*self.filters, filter])
+
+    def ngff_siblings(self, *, group_path: PurePosixPath) -> Verts:
+        def filter(vert: CsVert, graph: TransformationGraph) -> bool:
+            if not isinstance(vert.provenance, NgffCsPath):
+                return False
+            return vert.provenance.group_path == group_path
+
+        return self.filter(filter)
+
+    def connected_to(self, other: CsVert) -> Verts:
+        def filter(vert: CsVert, graph: TransformationGraph) -> bool:
+            for _ in graph.edges_between(vert, other):
+                return True
+            return False
+        return self.filter(filter)
+
+    def has_single_neighbor(self) -> Verts:
+        def filter(v: CsVert, g: TransformationGraph) -> bool:
+            return len(g.all_neighbors(v).collect(list)) == 1
+
+        return self.filter(filter)
+
+    def collect[T](self, f: Callable[[Iterator[CsVert]], T]) -> T:
+        return f(self)
+
+    def any(self) -> bool:
+        for _ in self.verts:
+            return True
+        return False
+
+type EdgeFilter = Callable[[Edge, TransformationGraph], bool]
+
+class Edges:
+    def __init__(
+        self, edges: Iterator[Edge], graph: TransformationGraph, filters: Sequence[EdgeFilter]
+    ) -> None:
+        self.edges = edges
+        self.graph = graph
+        self.filters = filters
+
+    def __iter__(self) -> Edges:
+        return self
+
+    def __next__(self) -> Edge:
+        for e in self.edges:
+            if all(f(e, self.graph) for f  in self.filters):
+                return e
+        raise StopIteration()
+
+    def filter(self, filter: Callable[[Edge, TransformationGraph], bool]) -> Edges:
+        return Edges(edges=self.edges, graph=self.graph, filters=[*self.filters, filter])
+
+    def directed(self, *, fro: CsVert, to: CsVert) -> Edges:
+        def filter(edge: Edge, g: TransformationGraph) -> bool:
+            return edge.origin == fro and edge.target == to
+        return self.filter(filter)
+
+    def transf_is(self, classes: tuple[Type[BaseTransformationEdge], ...]) -> Edges:
+        def filter(edge: Edge, g: TransformationGraph) -> bool:
+            return isinstance(edge.attrs["transform"], classes)
+        return self.filter(filter)
+
+    def containing(self, cs: CsVert) -> Edges:
+        def filter(edge: Edge, graph: TransformationGraph) -> bool:
+            return edge.origin == cs or edge.target == cs
+        return self.filter(filter)
+
+    def between(self, cs1: CsVert, cs2: CsVert) -> Edges:
+        def filter(edge: Edge, graph: TransformationGraph) -> bool:
+            if (edge.origin, edge.target) == (cs1, cs2):
+                return True
+            if (edge.target, edge.origin) == (cs2, cs1):
+                return True
+            return False
+        return self.filter(filter)
+
+    def ngff_siblings(self) -> Edges:
+        def filter(edge: Edge, graph: TransformationGraph) -> bool:
+            return edge.is_horizontal_in_ngff()
+        return self.filter(filter=filter)
+
+    def map[T](self, f: Callable[[Edge], T]) -> Iterator[T]:
+        return map(f, self.edges)
+
+    def collect[T](self, f: Callable[[Iterator[Edge]], T]) -> T:
+        return f(self)
+
+    def any(self) -> bool:
+        for _ in self.edges:
+            return True
+        return False
+
+
+
+
+
 class TransformationGraph:
     def __init__(self) -> None:
         """
@@ -36,12 +298,60 @@ class TransformationGraph:
         The TransformationManager maintains a graph of coordinate systems and transformations between them,
         as well as a mapping of element names to their respective coordinate systems.
         """
-        self._graph: nx.MultiDiGraph[CoordSystem, dict[str, Any], dict[str, BaseTransformationEdge]] = nx.MultiDiGraph()
+        # self._graph: nx.MultiDiGraph[CoordSystem, dict[str, Any], dict[str, BaseTransformationEdge]] = nx.MultiDiGraph()
+        self._graph: nx.MultiDiGraph[CsVert, dict[str, None], EdgeAttrs] = nx.MultiDiGraph()
         # MultiDiGraph with CoordSystem objects as nodes and BaseTransformationEdge as edge attributes
-        self._element_to_cs_mapping: dict[str, CoordSystem] = {}
+
+        self._element_to_cs_mapping: dict[ElementKey, CsVert] = {} # FIXME: move this to SpatialData?
         # mapping element_name to the coordinate system to which the element belongs
 
-    def assert_element_exists(self, element_name: str) -> None:
+    def verts(self) -> Verts:
+        return Verts(filters=[], graph=self, verts=iter(self._graph.nodes))
+
+    def all_neighbors(self, cs: CsVert) -> Verts:
+        import itertools
+        neighbors = itertools.chain(self._graph.successors(cs), self._graph.predecessors(cs))
+        return Verts(verts=neighbors, filters=[], graph=self)
+
+    def edges(self, fro: CsVert | None = None, to: CsVert | None = None) -> Edges:
+        match (fro, to):
+            case(None, None):
+                def edges():
+                    for src_node, tgt_node, edge_key, edge_attrs in self._graph.edges(keys=True, data=True):
+                        assert isinstance(edge_key, EdgeKey)
+                        yield Edge(origin=src_node, target=tgt_node, attrs=edge_attrs, key=edge_key)
+                return Edges(edges=edges(), filters=[], graph=self)
+
+            case(CsVert(), CsVert()):
+                def edges():
+                    for edge_key, edge_attrs in (self._graph.get_edge_data(fro, to) or {}).items():
+                        assert isinstance(edge_key, EdgeKey)
+                        yield Edge(origin=fro, target=to, attrs=edge_attrs, key=edge_key)
+                return Edges(edges=edges(), filters=[], graph=self)
+
+            case(CsVert(), None):
+                def edges():
+                    for src_node, tgt_node, edge_key, edge_attrs in self._graph.edges(fro, keys=True, data=True):
+                        assert isinstance(edge_key, EdgeKey)
+                        yield Edge(origin=src_node, target=tgt_node, attrs=edge_attrs, key=edge_key)
+                return Edges(edges=edges(), filters=[], graph=self)
+
+            case(None, CsVert()):
+                def edges():
+                    for src_node, tgt_node, edge_key, edge_attrs in self._graph.in_edges(to, keys=True, data=True):
+                        assert isinstance(edge_key, EdgeKey)
+                        yield Edge(origin=src_node, target=tgt_node, attrs=edge_attrs, key=edge_key)
+                return Edges(edges=edges(), filters=[], graph=self)
+
+    def edges_between(self, a: CsVert, b: CsVert) -> Edges:
+        import itertools
+        return Edges(
+            edges=itertools.chain(self.edges(fro=a, to=b), self.edges(fro=b, to=a)),
+            filters=[],
+            graph=self,
+        )
+
+    def assert_element_exists(self, element_key: ElementKey) -> None:
         """
         Assert that an element exists in the transformation manager.
 
@@ -55,10 +365,10 @@ class TransformationGraph:
         ElementNotRegisteredToAnyCoordinateSystemError
             If the element does not exist.
         """
-        if element_name not in self._element_to_cs_mapping:
-            raise ElementNotRegisteredToAnyCoordinateSystemError(element_name)
+        if element_key not in self._element_to_cs_mapping:
+            raise ElementNotRegisteredToAnyCoordinateSystemError(element_key)
 
-    def assert_element_does_not_exist(self, element_name: str) -> None:
+    def assert_element_does_not_exist(self, element_key: ElementKey) -> None:
         """
         Assert that an element doesn't exist in the transformation manager.
 
@@ -72,10 +382,10 @@ class TransformationGraph:
         ElementAlreadyExistsError
             If the element already exists.
         """
-        if element_name in self._element_to_cs_mapping:
-            raise ElementAlreadyExistsError(element_name)
+        if element_key in self._element_to_cs_mapping:
+            raise ElementAlreadyExistsError(element_key)
 
-    def assert_coordinate_system_exists(self, cs: CoordSystem) -> None:
+    def assert_coordinate_system_exists(self, cs: CsVert) -> None:
         """
         Assert that coordinate system exists in the graph.
 
@@ -92,7 +402,7 @@ class TransformationGraph:
         if cs not in self._graph:
             raise CoordinateSystemNotFoundError(cs.name)
 
-    def assert_coordinate_system_does_not_exist(self, cs: CoordSystem) -> None:
+    def assert_coordinate_system_does_not_exist(self, cs: CsVert) -> None:
         """
         Assert that coordinate system doesn't exist in the graph.
 
@@ -110,7 +420,7 @@ class TransformationGraph:
             raise CoordinateSystemAlreadyExistsError(cs.name)
 
     def assert_an_edge_exists_between_coordinate_systems(
-        self, source_cs: CoordSystem, target_cs: CoordSystem, edge_key: str | None = None
+        self, source_cs: CsVert, target_cs: CsVert, edge_key: EdgeKey | None
     ) -> None:
         """
         Assert that an edge exists between coordinate systems.
@@ -121,8 +431,6 @@ class TransformationGraph:
             The input coordinate system.
         target_cs
             The output coordinate system.
-        edge_key
-            If specified, asserts that the specific edge exists between coordinate systems.
 
         Raises
         ------
@@ -133,10 +441,10 @@ class TransformationGraph:
         """
         self.assert_coordinate_system_exists(source_cs)
         self.assert_coordinate_system_exists(target_cs)
-        if not self._graph.has_edge(source_cs, target_cs):
-            raise TransformationNotFoundError(source_cs.name, target_cs.name, edge_key=edge_key)
+        if not self._graph.has_edge(source_cs, target_cs, key=edge_key):
+            raise TransformationNotFoundError(source_cs.name, target_cs.name)
 
-    def assert_coordinate_system_has_no_transformations(self, cs: CoordSystem) -> None:
+    def assert_coordinate_system_has_no_transformations(self, cs: CsVert) -> None:
         """
         Assert that coordinate system has no associated transformations.
 
@@ -160,7 +468,7 @@ class TransformationGraph:
         if has_successors or has_predecessors:
             raise CoordinateSystemHasTransformationsError(cs.name)
 
-    def assert_coordinate_system_has_no_elements(self, cs: CoordSystem) -> None:
+    def assert_coordinate_system_has_no_elements(self, cs: CsVert) -> None:
         """
         Assert that a coordinate system doesn't have elements belonging to it.
 
@@ -179,7 +487,7 @@ class TransformationGraph:
         if elements:
             raise CoordinateSystemHasElementsError(cs.name, elements)
 
-    def add_coordinate_system(self, cs: CoordSystem) -> None:
+    def add_coordinate_system(self, *, cs: CoordSystem, provenance: Provenance) -> CsVert:
         """
         Add a coordinate system to the transformation manager.
 
@@ -193,10 +501,14 @@ class TransformationGraph:
         CoordinateSystemAlreadyExistsError
             If the coordinate system already exists.
         """
-        self.assert_coordinate_system_does_not_exist(cs)
-        self._graph.add_node(cs)
+        if isinstance(provenance, UserCreated):
+            pass # TODO: check for other nodes with same user-provided node
 
-    def get_coordinate_system(self, cs_name: str) -> CoordSystem | None:
+        node = CsVert(cs, provenance)
+        self._graph.add_node(node)
+        return node
+
+    def get_coordinate_system(self, cs_name: str) -> CsVert | None:
         """
         Search for a coordinate system by name, return it if found, else return None
 
@@ -206,13 +518,13 @@ class TransformationGraph:
             Name of a coordinate system
         """
 
-        for cs in self.list_coordinate_systems():
+        for cs in self.verts():
             if cs.name == cs_name:
                 return cs
 
         return None
 
-    def get_elements_in_coordinate_system(self, cs_name: str) -> list[str]:
+    def get_elements_in_coordinate_system(self, cs_name: str) -> list[ElementKey]:
         """
         Returns a list of element names that belong to this coordinate system
 
@@ -228,7 +540,7 @@ class TransformationGraph:
 
         return [element_name for element_name, cs in self._element_to_cs_mapping.items() if cs.name == cs_name]
 
-    def remove_coordinate_system(self, cs: CoordSystem) -> None:
+    def remove_coordinate_system(self, cs: CsVert) -> None:
         """
         Remove a coordinate system from the transformation manager.
 
@@ -255,17 +567,7 @@ class TransformationGraph:
 
         self._graph.remove_node(cs)
 
-    def list_coordinate_systems(self) -> list[CoordSystem]:
-        """
-        List all registered coordinate systems.
-
-        Returns
-        -------
-        A list of coordinate system objects.
-        """
-        return list(self._graph.nodes())
-
-    def add_element(self, element_name: str, coordinate_system: CoordSystem) -> None:
+    def add_element(self, element_key: ElementKey, coordinate_system: CsVert) -> None:
         """
         Register an element and associate it with a coordinate system.
 
@@ -281,18 +583,18 @@ class TransformationGraph:
         CoordinateSystemNotFoundError
             If the coordinate system is not found.
         """
-        self.assert_element_does_not_exist(element_name)
+        self.assert_element_does_not_exist(element_key)
         self.assert_coordinate_system_exists(coordinate_system)
-        self._element_to_cs_mapping[element_name] = coordinate_system
+        self._element_to_cs_mapping[element_key] = coordinate_system
 
-    def get_element_coordinate_system(self, element_name: str) -> CoordSystem:
+    def get_element_coordinate_system(self, element_key: ElementKey) -> CsVert:
         """
         Get the coordinate system to which an element belongs.
 
         Parameters
         ----------
-        element_name
-            The name of the element.
+        element_key
+            The key of the element.
 
         Returns
         -------
@@ -303,12 +605,12 @@ class TransformationGraph:
         ElementNotFoundError
             If the element does not exist.
         """
-        self.assert_element_exists(element_name)
-        return self._element_to_cs_mapping[element_name]
+        self.assert_element_exists(element_key)
+        return self._element_to_cs_mapping[element_key]
 
     def get_outgoing_edges(
-        self, element_name: str, target_coordinate_system_names: Sequence[str] | None = None
-    ) -> dict[str, BaseTransformationEdge]:
+        self, element_key: ElementKey
+    ) -> Edges:
         """
         Get outgoing transformation edges from an element's coordinate system.
 
@@ -323,24 +625,12 @@ class TransformationGraph:
         -------
         dict, with edge keys as keys and outgoing transformation edges from the element's coordinate system as values.
         """
-        element_coordinate_system = self.get_element_coordinate_system(element_name)
-        outgoing_edges: dict[str, BaseTransformationEdge] = {}
-
-        successors_to_consider = list(self._graph.successors(element_coordinate_system))
-        if target_coordinate_system_names is not None:
-            successors_to_consider = [x for x in successors_to_consider if x.name in target_coordinate_system_names]
-
-        for successor_coordinate_system in successors_to_consider:
-            outgoing_edge_this_successor = self.get_direct_transformations(
-                element_coordinate_system, successor_coordinate_system
-            )
-            outgoing_edges |= outgoing_edge_this_successor
-
-        return outgoing_edges
+        element_coordinate_system = self.get_element_coordinate_system(element_key)
+        return self.edges(fro=element_coordinate_system)
 
     def get_incoming_edges(
-        self, element_name: str, source_coordinate_system_names: Sequence[str] | None = None
-    ) -> dict[str, BaseTransformationEdge]:
+        self, element_key: ElementKey
+    ) -> Edges:
         """
         Get incoming transformation edges to an element's coordinate system.
 
@@ -355,22 +645,10 @@ class TransformationGraph:
         -------
         dict, with edge keys as keys and transformations from the element's coordinate system as values.
         """
-        element_coordinate_system = self.get_element_coordinate_system(element_name)
-        incoming_edges: dict[str, BaseTransformationEdge] = {}
+        element_coordinate_system = self.get_element_coordinate_system(element_key)
+        return self.edges(to=element_coordinate_system)
 
-        predecessors_to_consider = list(self._graph.successors(element_coordinate_system))
-        if source_coordinate_system_names is not None:
-            predecessors_to_consider = [x for x in predecessors_to_consider if x.name in source_coordinate_system_names]
-
-        for predecessor_coordinate_system in predecessors_to_consider:
-            incoming_edge_this_successor = self.get_direct_transformations(
-                predecessor_coordinate_system, element_coordinate_system
-            )
-            incoming_edges |= incoming_edge_this_successor
-
-        return incoming_edges
-
-    def _unset_element(self, element_name: str) -> None:
+    def _unset_element(self, element_key: ElementKey) -> None:
         """
         Unregister an element from the coordinate system to which it belongs.
 
@@ -384,40 +662,16 @@ class TransformationGraph:
         ElementNotFoundError
             If the element has not been registered to any coordinate system.
         """
-        self.assert_element_exists(element_name)
-        del self._element_to_cs_mapping[element_name]
-
-    @staticmethod
-    def _calc_edge_key(edge: BaseTransformationEdge) -> str:
-        """
-        Encode attributes of an edge into a string to be used as graph-wide edge identifier.
-
-        The string consists of a deterministic part -- {input cs name}->{output cs name}:{edge class name}, followed
-        by a random part.
-
-        It is better to not make edge key a deterministic function of the transformation edge (e.g., using id()),
-        because, when the transformation graph gets deep copied, the transformation edge objects will be recreated,
-        but the edge keys will just be copied, leading to inconsistencies.
-
-        Parameters
-        ----------
-        edge
-            The transformation edge to encode.
-
-        Returns
-        -------
-        edge_key
-            str, the encoded edge identifier.
-        """
-        base = f"{edge.input.name}->{edge.output.name}:{type(edge).__name__}"
-        salt = uuid.uuid4().hex
-        suffix = hashlib.sha256((base + salt).encode()).hexdigest()[:12]  # short hash
-        return f"{base}-{suffix}"
+        self.assert_element_exists(element_key)
+        del self._element_to_cs_mapping[element_key]
 
     def add_transformation_edge(
         self,
+        source_cs: CsVert,
+        target_cs: CsVert,
         transformation_edge: BaseTransformationEdge,
-    ) -> str:
+        name: str | None,
+    ) -> EdgeKey:
         """
         Add an edge representing a transformation between coordinate systems.
 
@@ -436,52 +690,23 @@ class TransformationGraph:
         CoordinateSystemNotFoundError
             If either coordinate system does not exist.
         """
-        source_cs, target_cs = transformation_edge.input, transformation_edge.output
         self.assert_coordinate_system_exists(source_cs)
         self.assert_coordinate_system_exists(target_cs)
 
-        edge_key = self._calc_edge_key(transformation_edge)
-        edge_attributes = {TRANSFORM_KEY: transformation_edge}
+        assert source_cs.coord_system == transformation_edge.input
+        assert target_cs.coord_system == transformation_edge.output
+
+        edge_key = EdgeKey.create()
+        edge_attributes = EdgeAttrs(name=name, transform=transformation_edge)
         self._graph.add_edge(source_cs, target_cs, key=edge_key, **edge_attributes)
 
         return edge_key
 
-    def get_direct_transformations(
-        self, source_cs: CoordSystem, target_cs: CoordSystem
-    ) -> dict[str, BaseTransformationEdge]:
-        """
-        Retrieve transformations directly defined between coordinate systems.
-
-        Parameters
-        ----------
-        source_cs
-            The input coordinate system.
-        target_cs
-            The output coordinate system.
-
-        Returns
-        -------
-        dict, with edge keys as keys and transformations as values (empty if there are no direct transformations).
-
-        Raises
-        ------
-        CoordinateSystemNotFoundError
-            If either coordinate system does not exist.
-        """
-        self.assert_coordinate_system_exists(source_cs)
-        self.assert_coordinate_system_exists(target_cs)
-
-        transforms = {}
-        if self._graph.has_edge(source_cs, target_cs):
-            for edge_key, edge_data in self._graph[source_cs][target_cs].items():
-                transform: BaseTransformationEdge = edge_data[TRANSFORM_KEY]
-                transforms[edge_key] = transform
-        return transforms
-
     def remove_specific_transformation(
         self,
-        edge_key: str,
-        transformation_edge: BaseTransformationEdge,
+        source_cs: CsVert,
+        target_cs: CsVert,
+        edge_key: EdgeKey,
     ) -> None:
         """
         Remove a specific transformation between coordinate systems.
@@ -500,15 +725,14 @@ class TransformationGraph:
         TransformationNotFoundError
             If the transformation does not exist.
         """
-        source_cs, target_cs = transformation_edge.input, transformation_edge.output
         self.assert_an_edge_exists_between_coordinate_systems(source_cs, target_cs, edge_key=edge_key)
         # also checks if source_cs and target_cs exist
         self._graph.remove_edge(source_cs, target_cs, key=edge_key)
 
     def remove_all_transformations_between_coordinate_systems(
         self,
-        source_cs: CoordSystem,
-        target_cs: CoordSystem,
+        source_cs: CsVert,
+        target_cs: CsVert,
     ) -> None:
         """
         Remove all transformation between coordinate systems.
@@ -529,18 +753,14 @@ class TransformationGraph:
         """
         self.assert_coordinate_system_exists(source_cs)
         self.assert_coordinate_system_exists(target_cs)
-        if self._graph.has_edge(source_cs, target_cs):
-            transform_edges_to_remove = {}
-            for edge_key in self._graph[source_cs][target_cs]:
-                transform_edges_to_remove[edge_key] = self._graph[source_cs][target_cs][edge_key][TRANSFORM_KEY]
-
-            for edge_key, transform_edge in transform_edges_to_remove.items():
-                self._graph.remove_edge(transform_edge.input, transform_edge.output, key=edge_key)
+        transform_edges_to_remove: list[Edge] = self.edges(fro=source_cs, to=target_cs).collect(list)
+        for edge in transform_edges_to_remove:
+            self._graph.remove_edge(edge.origin, edge.target, key=edge.key)
 
     def _get_transformation_sequences_from_simple_paths_after_disambiguation(
         self,
-        paths: list[list[CoordSystem]],
-        expected_intermediate_edge_keys: Sequence[str] | None,
+        paths: list[list[CsVert]],
+        expected_intermediate_edge_keys: Sequence[EdgeKey] | None,
     ) -> list[SequenceEdge]:
         """
         Traverses paths to form sequence of Transformations.
@@ -572,7 +792,7 @@ class TransformationGraph:
             for edge_key in expected_intermediate_edge_keys:
                 expected_intermediate_transformation_edge_keys |= {edge_key}
 
-        all_sequences = []
+        all_sequences: list[SequenceEdge] = []
         deduplicated_paths = list({repr(x): x for x in paths}.values())
         for path in deduplicated_paths:
             if len(path) <= 1:
@@ -581,7 +801,7 @@ class TransformationGraph:
             transformation_list: list[BaseTransformationEdge] = []
             for i in range(len(path) - 1):
                 source_cs_here, target_cs_here = path[i], path[i + 1]
-                edge_data = self._graph[source_cs_here][target_cs_here]
+                edge_data  = self._graph.get_edge_data(source_cs_here, target_cs_here)
                 if len(edge_data) > 1:
                     # when there are multiple edges between a pair of coordinate systems in the path
                     # find the expected edge based on key
@@ -608,9 +828,9 @@ class TransformationGraph:
 
     def get_all_shortest_transformation_sequences(
         self,
-        source_cs: CoordSystem,
-        target_cs: CoordSystem,
-        expected_intermediate_edge_keys: Sequence[str] = (),
+        source_cs: CsVert,
+        target_cs: CsVert,
+        expected_intermediate_edge_keys: Sequence[EdgeKey] = (),
     ) -> list[SequenceEdge]:
         """
         Get all shortest sequences of transformations between two coordinate systems.
@@ -643,7 +863,9 @@ class TransformationGraph:
             are not specified in `expeceted_intermediate_transformations` for disambiguation.
         """
         try:
-            paths = list(nx.all_shortest_paths(self._graph, source=source_cs, target=target_cs))
+            from typing import cast
+            g = cast(nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]], self._graph) #FIXME: can we not cast?
+            paths = list(nx.all_shortest_paths(g, source=source_cs, target=target_cs))
         except nx.NetworkXNoPath as nxe:
             raise TransformationPathNotFoundError(source_cs.name, target_cs.name) from nxe
 
@@ -656,9 +878,9 @@ class TransformationGraph:
 
     def get_all_transformation_sequences(
         self,
-        source_cs: CoordSystem,
-        target_cs: CoordSystem,
-        expected_intermediate_edge_keys: Sequence[str] = (),
+        source_cs: CsVert,
+        target_cs: CsVert,
+        expected_intermediate_edge_keys: Sequence[EdgeKey] = (),
     ) -> list[SequenceEdge]:
         """
         Get all existing sequences of transformations between two coordinate systems.
@@ -691,7 +913,9 @@ class TransformationGraph:
             are not specified in `expected_intermediate_transformations` for disambiguation.
         """
         try:
-            paths = list(nx.all_simple_paths(self._graph, source=source_cs, target=target_cs))
+            from typing import cast
+            g = cast(nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]], self._graph) #FIXME: can we not cast?
+            paths = list(nx.all_simple_paths(g, source=source_cs, target=target_cs))
         except nx.NetworkXNoPath as nxe:
             raise TransformationPathNotFoundError(source_cs.name, target_cs.name) from nxe
 
@@ -702,7 +926,7 @@ class TransformationGraph:
         except TransformationPathAmbiguousError as tpae:
             raise tpae from TransformationPathAmbiguousError(source_cs.name, target_cs.name)
 
-    def _get_elements_belonging_to_cs(self, cs: CoordSystem) -> list[str]:
+    def _get_elements_belonging_to_cs(self, cs: CsVert) -> list[ElementKey]:
         """
         Get all elements belonging to a coordinate system.
 
@@ -723,7 +947,7 @@ class TransformationGraph:
         """
         self.assert_coordinate_system_exists(cs)
 
-        elements = []
+        elements: list[ElementKey] = []
         for element_name, element_cs in self._element_to_cs_mapping.items():
             if element_cs == cs:
                 elements.append(element_name)

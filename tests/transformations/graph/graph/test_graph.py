@@ -118,7 +118,7 @@ def test_list_coordinate_systems(fully_connected_two_point_graph):
     tm.add_coordinate_system(cs1)
     tm.add_coordinate_system(cs2)
 
-    systems = tm.list_coordinate_systems()
+    systems = tm.verts()
     assert len(systems) == 2
     assert cs1 in systems
     assert cs2 in systems

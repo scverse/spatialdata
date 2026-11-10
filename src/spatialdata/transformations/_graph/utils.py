@@ -19,7 +19,7 @@ def get_intrinsic_coordinate_system_name(element_key: str) -> str:
 
 
 def get_instrinsic_coordinate_system(
-    element_to_be_added_to_graph: SpatialElement, coordinate_system_name: str
+    element_to_be_added_to_graph: SpatialElement
 ) -> CoordSystem:
     """
     Create a coordinate system object from a spatial element, which can be added to a graph.
@@ -28,8 +28,6 @@ def get_instrinsic_coordinate_system(
     ----------
     element_to_be_added_to_graph
         The spatial element for which to create a coordinate system.
-    coordinate_system_name
-        The name to use for the coordinate system.
 
     Returns
     -------
@@ -39,7 +37,7 @@ def get_instrinsic_coordinate_system(
     for axis_name in get_axes_names(element_to_be_added_to_graph):
         ngff_axis = Axis.from_spatialdata_axis_name(axis_name)
         ngff_axes.append(ngff_axis)
-    return CoordSystem(name=coordinate_system_name, axes=tuple(ngff_axes), virtual=False)
+    return CoordSystem(axes=tuple(ngff_axes), virtual=False)
 
 
 def validate_axis_name(axis: ValidAxis_t) -> None:

@@ -3,28 +3,21 @@ from __future__ import annotations
 import numpy as np
 
 from spatialdata._types import ArrayLike
+from spatialdata.transformations._graph import vert
+
 
 
 class IncompatibleCoordSystemsError(Exception):
-    def __init__(
-        self,
-        transformation_name: str | None = None,
-        axes_error_message: str | None = None,
-    ) -> None:
-        self.transformation_name = transformation_name
-        axes_message = axes_error_message or "Output axes can't be mapped to input axes"
-        axes_transformation_message = (
-            transformation_name and f"In the context of a `{transformation_name}` transformation, {axes_message}"
-        )
-        super().__init__(axes_transformation_message or axes_message)
-
+    def __init__(self, input: vert.CoordSystem, output: vert.CoordSystem, message: str | None = None) -> None:
+        self.input = input
+        self.output = output
+        super().__init__(message or "Output axes can't be mapped to input axes")
 
 class MissingAxisError(Exception):
-    def __init__(self, axis_name: str, cs_name: str) -> None:
-        self.axis_name = axis_name
-        self.cs_name = cs_name
-        super().__init__(f"Axis {axis_name} is not in coordinate system {cs_name}")
-
+    def __init__(self, axis: vert.Axis, cs: vert.CoordSystem) -> None:
+        self.axis = axis
+        self.cs = cs
+        super().__init__(f"Axis {axis.name} is not in coordinate system {cs}")
 
 class UnexpectedShapeError(Exception):
     def __init__(
@@ -63,16 +56,16 @@ class EmptyTransformSequenceError(Exception):
 
 
 class AxisRedefinitionError(Exception):
-    def __init__(self, axis_name: str) -> None:
-        self.axis_name = axis_name
-        super().__init__(f"Axis {axis_name} is defined multiple times")
+    def __init__(self, axis: vert.Axis) -> None:
+        self.axis = axis
+        super().__init__(f"Axis {axis.name} is defined multiple times")
 
 
 class UnmappedAxisError(Exception):
-    def __init__(self, axis_name: str, cs_name: str) -> None:
-        self.axis_name = axis_name
-        self.cs_name = cs_name
-        super().__init__(f"Axis {axis_name} from coordinate system {cs_name} is not mapped to anything")
+    def __init__(self, axis: vert.Axis, cs: vert.CoordSystem) -> None:
+        self.axis = axis
+        self.cs = cs
+        super().__init__(f"Axis {axis.name} from coordinate system {cs} is not mapped to anything")
 
 
 class NonZeroDroppedAxisError(ValueError):

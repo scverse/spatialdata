@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from itertools import chain
 
 from spatialdata.models import SpatialElement
+from spatialdata.models.types import ElementKey
 from spatialdata.transformations import BaseTransformation
 from spatialdata.transformations._graph import (
     BaseTransformationEdge,
@@ -14,6 +15,7 @@ from spatialdata.transformations._graph import (
     TransformationGraph,
     get_instrinsic_coordinate_system,
 )
+from spatialdata.transformations._graph.graph import Edges, FromElementAttrs
 from spatialdata.transformations._graph.utils import get_intrinsic_coordinate_system_name, get_union_of_axes
 
 
@@ -22,9 +24,7 @@ class TransformationsFacade:
         """Initialize a TransformationsFacade with an empty transformation graph."""
         self._graph = TransformationGraph()
 
-    def _get_element_transformation_edges(
-        self, element_name: str, target_coordinate_system_names: Sequence[str] | None = None
-    ) -> dict[str, BaseTransformationEdge]:
+    def _get_element_transformation_edges(self, element_key: ElementKey) -> Edges:
         """
         Get the NGFF transformation edges associated with an element.
 
@@ -32,16 +32,10 @@ class TransformationsFacade:
         ----------
         element_name
             The name of the element.
-        target_coordinate_system_names
-            Optional sequence of target coordinate system names to filter by.
-
-        Returns
-        -------
-        dict, with edge keys as keys and transformations from the element's coordinate system as values.
         """
-        return self._graph.get_outgoing_edges(element_name, target_coordinate_system_names)
+        return self._graph.get_outgoing_edges(element_key)
 
-    def _add_new_element_to_graph_creating_default_cs(self, new_element: SpatialElement, new_element_key: str) -> None:
+    def _add_new_element_to_graph_creating_default_cs(self, new_element: SpatialElement, new_element_key: ElementKey) -> None:
         """
         Add a new element to the transformation graph with a default coordinate system.
 
@@ -54,11 +48,10 @@ class TransformationsFacade:
         """
         element_cs = get_instrinsic_coordinate_system(
             element_to_be_added_to_graph=new_element,
-            coordinate_system_name=get_intrinsic_coordinate_system_name(new_element_key),
         )
-
-        self._graph.add_coordinate_system(element_cs)
-        self._graph.add_element(element_name=new_element_key, coordinate_system=element_cs)
+        cs_name = get_intrinsic_coordinate_system_name(new_element_key.name) # FIXME: just .name ?
+        cs_vert = self._graph.add_coordinate_system(cs=element_cs, provenance=FromElementAttrs(name=cs_name))
+        self._graph.add_element(element_key=new_element_key, coordinate_system=cs_vert)
 
     def _remove_element_from_graph_if_exists(self, element_name: str) -> None:
         """
@@ -215,7 +208,7 @@ class TransformationsFacade:
         all_incoming_edges_from_element = self._graph.get_incoming_edges(element_name)
         self.remove_transformations(all_incoming_edges_from_element)
 
-    def remove_all_transformations_to_coordinate_system(self, coordinate_system_name: str) -> None:
+    def remove_all_transformations_to_coordinate_system(self, cs: str) -> None:
         """
         Remove all transformation edges that target a specific coordinate system.
 
@@ -231,7 +224,7 @@ class TransformationsFacade:
         AssertionError
             If multiple coordinate systems with the same name exist (should never happen).
         """
-        cs_probables = [x for x in self._graph.list_coordinate_systems() if x.name == coordinate_system_name]
+        cs_probables = [x for x in self._graph.verts() if x.name == coordinate_system_name]
         if len(cs_probables) == 1:
             for predecessor in self._graph._graph.predecessors(cs_probables[0]):
                 self._graph.remove_all_transformations_between_coordinate_systems(predecessor, cs_probables[0])

@@ -1,3 +1,5 @@
+# pyright: strict
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -16,13 +18,21 @@ class Axis:
 
     name: Final[str]
     type: Final[NgffAxisType]
+    discrete: bool | None
+    "this ios just for round-tripping NGFF for now and maybe should be moved out of here"
     unit: Final[str | None] = None
     "unit of the axis. For a set of valid options see https://ngff.openmicroscopy.org/"
     long_name: Final[str | None] = None
     "a longer, human-friendly name for this axis"
 
     def cloned_with(self, *, unit: str | None) -> Axis:
-        return Axis(name=self.name, type=self.type, unit=unit or self.unit, long_name=self.long_name)
+        return Axis(
+            name=self.name,
+            type=self.type,
+            discrete=self.discrete,
+            unit=unit or self.unit,
+            long_name=self.long_name,
+        )
 
     def __hash__(self) -> int:
         return hash((self.name, self.type, self.unit, self.long_name))
@@ -68,6 +78,16 @@ class Axis:
             type=axis_type,
             unit=model.unit,
             long_name=model.longName,
+            discrete=model.discrete,
+        )
+
+    def to_model(self) -> ozm06ct.Axis:
+        return ozm06ct.Axis(
+            discrete=self.discrete,
+            longName=self.long_name,
+            name=self.name,
+            type=self.type,
+            unit=self.unit,
         )
 
     @classmethod
@@ -86,7 +106,7 @@ class Axis:
         -------
         An Axis object with the specified name and corresponding type.
         """
-        return cls(name=axis_name, type=axis_type_mapping_ngff[axis_name], unit=unit)
+        return cls(name=axis_name, type=axis_type_mapping_ngff[axis_name], unit=unit, discrete=None)
 
 
 class CoordSystemParsingException(Exception):
@@ -105,9 +125,7 @@ class CoordSystem:
     Representation of a coordinate system.
     """
 
-    name: Final[str]
     axes: Final[tuple[Axis, ...]]
-    virtual: Final[bool]
     """A virtual coordinate system exists as an intermediate step between
     non-virtual coordinate systems and is usually ignored during serialization"""
 
@@ -125,10 +143,10 @@ class CoordSystem:
             seen_names.add(axis.name)
 
     def __repr__(self) -> str:
-        return f"{self.__class__.__name__}({self.name!r}, {self.axes})"
+        return f"{self.__class__.__name__}(axes={self.axes})"
 
     def __hash__(self) -> int:
-        return hash((self.name, self.axes, self.virtual))
+        return hash(self.axes)
 
     @classmethod
     def try_from_model(cls, model: ozm06ct.CoordinateSystem) -> CoordSystem:
@@ -143,9 +161,13 @@ class CoordSystem:
             if `model.axes` contains axes with duplicate names
         """
         return CoordSystem(
-            name=model.name,
             axes=tuple(Axis.try_from_model(axis) for axis in model.axes),
-            virtual=False,
+        )
+
+    def to_model(self, name: str) -> ozm06ct.CoordinateSystem:
+        return ozm06ct.CoordinateSystem(
+            name=name,
+            axes=tuple(ax.to_model() for ax in self.axes),
         )
 
     @property
@@ -182,3 +204,21 @@ class CoordSystem:
 
     def get_spatial_axes(self) -> Sequence[Axis]:
         return [axis for axis in self.axes if axis.type == "space"]
+
+    @classmethod
+    def create_dummy(cls, *, axes: int | Sequence[Axis]) -> CoordSystem:
+        if isinstance(axes, int):
+            axes = tuple(
+                Axis(
+                    name=f"axis_{ax_idx}",
+                    type=NgffAxisType.SPACE,
+                    discrete=None,
+                )
+                for ax_idx in range(axes)
+            )
+        else:
+            axes = tuple(axes)
+
+        return CoordSystem(
+            axes=axes,
+        )
