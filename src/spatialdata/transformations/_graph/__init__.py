@@ -52,7 +52,7 @@ from spatialdata.transformations._graph.exceptions import (
 )
 from spatialdata.transformations._graph.graph import TransformationGraph
 from spatialdata.transformations._graph.utils import (
-    get_instrinsic_coordinate_system,
+    infer_instrinsic_coordinate_system_from_attrs,
     get_spatial_axes,
     get_union_of_axes,
 )
@@ -109,7 +109,7 @@ __all__ = [
     # from graph
     "TransformationGraph",
     # from utils
-    "get_instrinsic_coordinate_system",
+    "infer_instrinsic_coordinate_system_from_attrs",
     "get_union_of_axes",
     "get_spatial_axes",
     # from vert

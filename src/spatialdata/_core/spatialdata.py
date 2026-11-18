@@ -49,6 +49,8 @@ from spatialdata.models import (
     set_channel_names,
 )
 from spatialdata.transformations import BaseTransformation, get_transformation
+from spatialdata.transformations._graph import infer_instrinsic_coordinate_system_from_attrs
+from spatialdata.transformations._graph.graph import AutoCreated
 
 if TYPE_CHECKING:
     from pandas._typing import DtypeObj
@@ -225,6 +227,23 @@ class SpatialData:
                         }
 
         return spatial_elements_grouped_by_transformations
+
+    def add_new_element_to_graph_creating_default_cs(self, key: str, element: SpatialElement) -> None:
+        """
+        Add a new element to the transformation graph with a default coordinate system.
+
+        Parameters
+        ----------
+        element
+            The spatial element to add to the graph.
+        key
+            The key/name to use for the new element in the graph.
+        """
+        element_cs = infer_instrinsic_coordinate_system_from_attrs(element)
+        cs_name = f"{key}__inferred_intrinsic"
+        cs_vert = self.transformations.add_cs(cs=element_cs, provenance=AutoCreated(name=cs_name))
+        self[key] = element
+
 
     def validate_table_in_spatialdata(self, table: AnnData) -> None:
         """

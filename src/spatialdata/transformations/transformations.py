@@ -121,11 +121,10 @@ class BaseTransformation(ABC):
     ) -> NgffBaseTransformation:
         pass
 
-    def _to_ngff_transformation_edge_creating_output_cs(
+    def to_ngff_transformation_edge_creating_output_cs(
         self,
         input_coordinate_system: CoordSystem,
         output_coordinate_system_name: str,
-        output_coordinate_system_virtual: bool = False,
         transformation_edge_name: str | None = None,
     ) -> BaseTransformationEdge:
         """
@@ -150,7 +149,6 @@ class BaseTransformation(ABC):
         output_coordinate_system = self._get_ngff_output_coordinate_system(
             input_coordinate_system=input_coordinate_system,
             output_coordinate_system_name=output_coordinate_system_name,
-            output_coordinate_system_virtual=output_coordinate_system_virtual,
         )
 
         return self._define_ngff_transformation_edge_given_valid_output_cs(
@@ -1279,7 +1277,7 @@ class Sequence(BaseTransformation):
         individual_edges = []
         current_input_cs = input_coordinate_system
         for t in self.transformations[:-1]:
-            current_edge = t._to_ngff_transformation_edge_creating_output_cs(
+            current_edge = t.to_ngff_transformation_edge_creating_output_cs(
                 input_coordinate_system=current_input_cs,
                 output_coordinate_system_name=cs_gen.get_unique_name(),
                 output_coordinate_system_virtual=True,

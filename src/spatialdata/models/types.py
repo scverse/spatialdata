@@ -21,6 +21,10 @@ class ElementKey:
     def from_path(cls, path: PurePosixPath) -> ElementKey:
         return ElementKey(namespace=path.parent, name=path.name)
 
+    @classmethod
+    def from_str(cls, raw: str) -> ElementKey:
+        return ElementKey.from_path(PurePosixPath(raw))
+
     def to_path(self) -> PurePosixPath:
         return self.namespace / self.name
 
