@@ -4,15 +4,86 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from typing import Final
+from typing import Final, cast
 from warnings import warn
 
 import numpy as np
+import xarray as xr
 import ome_zarr_models.v06.coordinate_transforms as ozm06ct
 
+from spatialdata._core.transformation_manager.transformations_facade import Points
 from spatialdata._types import ArrayLike
 from spatialdata.transformations._graph.edges import exceptions as ex
-from spatialdata.transformations._graph import vert
+from spatialdata.transformations._graph import Axis, vert
+
+class Point:
+    def __init__(self, arr: xr.DataArray, axes: Sequence[Axis]):
+        assert arr.shape == (len(axes), )
+        self.arr = arr
+        self.axes = axes
+
+    def as_xarray(self, *, axes_dim_name: str) -> xr.DataArray:
+        return xr.DataArray(
+            self.arr,
+            dims=[axes_dim_name],
+            coords={axes_dim_name: list(self.axes)}
+        )
+
+class PointArray:
+    points_by_axes: Final[ArrayLike]
+    axes: Final[Sequence[Axis]]
+
+    def __init__(self, *, points_by_axes: ArrayLike, axes: Sequence[Axis]):
+        assert len(points_by_axes.shape) == 2
+        assert points_by_axes.shape[1] == len(axes)
+        self.points_by_axes = points_by_axes
+        self.axes = axes
+
+    def as_xarray(self, *, points_dim_name: str, axes_dim_name: str) -> xr.DataArray:
+        return xr.DataArray(
+            self.points_by_axes,
+            dims=[points_dim_name, axes_dim_name],
+            coords={axes_dim_name: self.axes},
+        )
+
+    @classmethod
+    def from_xarray(cls, arr: xr.DataArray, points_dim_name: str, axes_dim_name: str) -> PointArray:
+        expected_dims = (points_dim_name, axes_dim_name)
+        if arr.dims != expected_dims: # FIXME: too strict?
+            # FIXME: custom exception
+            raise KeyError(f"Expected array to have dims == {expected_dims}")
+
+        axes_coord = arr.coords.get(axes_dim_name) # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+        if axes_coord is None:
+            raise KeyError(f"No coords named {axes_dim_name}") # FIXME: custom exception
+
+        axes: list[Axis] = []
+        for axis in axes_coord.values: # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+            if not isinstance(axis, Axis):
+                raise TypeError(f"Expected items of '{axes_dim_name}' to be of type Axis")
+            axes.append(axis)
+
+        return PointArray(
+            points_by_axes=arr.data,
+            axes=axes,
+        )
+
+    def concat(self, other: PointArray) -> PointArray:
+        points_dim = "points"
+        axes_dim = "axes"
+        raw_concat = xr.concat(
+            [
+                self.as_xarray(points_dim_name=points_dim, axes_dim_name=axes_dim),
+                other.as_xarray(points_dim_name=points_dim, axes_dim_name=axes_dim),
+            ],
+            dim=points_dim
+        )
+        return PointArray(
+            points_by_axes=raw_concat.transpose(points_dim, axes_dim).value,
+            axes=self.axes,
+        )
+
+
 
 
 class BaseTransformationEdge(ABC):
@@ -116,9 +187,11 @@ class BaseTransformationEdge(ABC):
 class AffineEdge(BaseTransformationEdge):
     """The Affine transformation from the NGFF specification."""
 
-    linear: Final[ArrayLike]
-    translation: Final[ArrayLike]
-    affine: Final[ArrayLike]
+    INPUT_AXES = "input_axes"
+    OUTPUT_AXES = "output_axes"
+
+    linear: Final[xr.DataArray]
+    translation: Final[xr.DataArray]
 
     def __init__(
         self,
@@ -165,19 +238,27 @@ class AffineEdge(BaseTransformationEdge):
                 array_name="translation", array_shape=translation.shape, expected_shape=expected_translation_shape
             )
 
-        self.linear = linear
-        self.translation = translation
-
-        self.affine = np.zeros((num_outputs + 1, num_inputs + 1))
-        self.affine[:-1, :-1] = self.linear
-        self.affine[:-1, -1] = self.translation
-        self.affine[-1, -1] = 1
+        self.linear = xr.DataArray(
+            linear,
+            dims=[self.OUTPUT_AXES, self.INPUT_AXES],
+            coords={
+                self.OUTPUT_AXES: list(output.axes),
+                self.INPUT_AXES: list(input.axes),
+            }
+        )
+        self.translation = xr.DataArray(
+            translation,
+            dims=[self.OUTPUT_AXES],
+            coords={
+                self.OUTPUT_AXES: list(output.axes)
+            }
+        )
 
         super().__init__(input=input, output=output, name=name)
 
     def __repr__(self) -> str:
         s = super().__repr__() + "\n"
-        s += "\n".join(str(row) for row in self.affine)
+        s += f"linear: {self.linear}\ntranslation: {self.translation}"
         return s
 
     @classmethod
@@ -233,8 +314,13 @@ class AffineEdge(BaseTransformationEdge):
             name=name,
         )
 
-    def inverse(self, name: str | None = None) -> BaseTransformationEdge | None:
-        cond = np.linalg.cond(self.affine)
+    def inverse(self, name: str | None = None) -> AffineEdge | None:
+        raw_affine = np.zeros((self.output.num_axes + 1, self.input.num_axes + 1))
+        raw_affine[:-1, :-1] = self.linear
+        raw_affine[:-1, -1] = self.translation
+        raw_affine[-1, -1] = 1
+
+        cond = np.linalg.cond(raw_affine)
         if cond > 1e10:
             warn(
                 f"Inverting an affine matrix with large condition number ({cond:.2e})",
@@ -243,7 +329,7 @@ class AffineEdge(BaseTransformationEdge):
             )
         try:
             # FIXME: I think there are more efficient/precise ways to invert a matrix
-            inv = np.linalg.inv(self.affine)
+            inv = np.linalg.inv(raw_affine)
         except np.linalg.LinAlgError:
             return None
         return AffineEdge(
@@ -253,6 +339,12 @@ class AffineEdge(BaseTransformationEdge):
             output=self.input,
             name=name,
         )
+
+    def transform_labeled_points(self, points: PointArray) -> PointArray:
+        assert self.input == points.axes
+        raw_points = points.as_xarray(points_dim_name="points", axes_dim_name=self.INPUT_AXES)
+        raw_out = (self.linear @ raw_points) + self.translation
+        return PointArray.from_xarray(arr=raw_out, axes_dim_name=self.OUTPUT_AXES, points_dim_name="points")
 
     def transform_points(self, points: ArrayLike) -> ArrayLike:
         """
@@ -268,7 +360,7 @@ class AffineEdge(BaseTransformationEdge):
 
     def to_affine(self, name: str | None = None) -> AffineEdge:
         return AffineEdge(
-            input=self.input, output=self.output, linear=self.linear, translation=self.translation, name=name
+            input=self.input, output=self.output, linear=self.linear.data, translation=self.translation.data, name=name
         )
 
     def to_ngff_transform(

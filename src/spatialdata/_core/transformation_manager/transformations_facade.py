@@ -1,4 +1,7 @@
 from __future__ import annotations
+from collections.abc import Mapping
+from dataclasses import dataclass
+import itertools
 from typing import Any, Collection, Final, Literal, NewType, Sequence
 from pandas.api.extensions import ExtensionDtype
 import warnings
@@ -11,13 +14,14 @@ from anndata import AnnData
 from geopandas import GeoDataFrame
 from spatialdata._io.io_zarr import DaskDataFrame
 
-from spatialdata._io.io_raster import BaseTransformationEdge
+from spatialdata._io.io_raster import Axis, BaseTransformationEdge
 from spatialdata.models.models import validate_table_attr_keys
 from spatialdata.models.types import ElementKey
 from spatialdata.transformations._graph import (
     CoordSystem,
     TransformationGraph,
 )
+from spatialdata.transformations._graph.edges.ngff_aligned_edges import PointArray
 from spatialdata.transformations._graph.graph import AutoCreated, CsVert, Edge, Provenance
 
 def _validate_raster(img: xr.DataTree, intrinsic: CoordSystem) -> tuple[Sequence[xr.DataArray], CoordSystem]:
@@ -197,6 +201,63 @@ class Table:
             target_element_col_name=target_element_col_name,
             _private=True,
         )
+
+
+class Extent:
+    start: float
+    length: float
+
+    def __init__(self, *, start: float, length: float):
+        self.start = start
+        self.length = length
+        super().__init__()
+
+    @classmethod
+    def from_min_max(cls, start: float, stop: float) -> Extent:
+        minimum = min(start, stop)
+        maximum = max(start,stop)
+        return Extent(start=minimum, length=maximum-minimum)
+
+    def to_start_stop(self) -> tuple[float, float]:
+        if self.length >= 0:
+            return self.start, self.start + self.length
+        else:
+            return self.start + self.length, self.start
+
+@dataclass(frozen=True)
+class AxisAlignedBoundingBox:
+    extents: Mapping[Axis, Extent]
+
+    def min_max(self) -> tuple[Sequence[float], Sequence[float]]:
+        start: list[float] = []
+        stop: list[float] = []
+        for _, ext in self.extents.items():
+            sta, sto = ext.to_start_stop()
+            start.append(sta)
+            stop.append(sto)
+        return start, stop
+
+    def transform(self, transf: BaseTransformationEdge) -> AxisAlignedBoundingBox:
+        assert set(self.extents.keys()) == set(transf.input.axes)
+
+        minimum, maximum = self.min_max()
+        box_corners = list(itertools.product(*zip(minimum, maximum)))
+        box_corners = PointArray(
+            points_by_axes=np.asarray(box_corners),
+            axes=list(self.extents.keys()),
+        )
+        affine = transf.to_affine() # FIXME: just apply the transform directly
+        assert affine is not None
+        transformed_corners = affine.transform_labeled_points(box_corners)
+        transformed_corners_xa = transformed_corners.as_xarray(points_dim_name="points", axes_dim_name="axes")
+        transformed_min: list[float] = transformed_corners_xa.min(dim="points").values.tolist()
+        transformed_max: list[float] = transformed_corners_xa.max(dim="points").values.tolist()
+
+        new_extents = {
+            axis: Extent.from_min_max(tmin, tmax)
+            for axis, tmin, tmax in zip(transformed_corners.axes, transformed_min, transformed_max)
+        }
+        return AxisAlignedBoundingBox(extents=new_extents)
 
 
 class SpatialDataCore:
