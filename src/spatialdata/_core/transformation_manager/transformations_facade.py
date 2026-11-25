@@ -7,6 +7,7 @@ from pandas.api.extensions import ExtensionDtype
 import warnings
 
 import xarray as xr
+import xarray.indexes as xri
 import numpy as np
 import pandas as pd
 from dask.dataframe import DataFrame as DaskDataFrame
@@ -25,54 +26,119 @@ from spatialdata.transformations._graph import (
 from spatialdata.transformations._graph.edges.ngff_aligned_edges import PointArray
 from spatialdata.transformations._graph.graph import AutoCreated, CsVert, Edge, Provenance
 
-def _validate_raster(img: xr.DataTree, intrinsic: CoordSystem) -> tuple[Sequence[xr.DataArray], CoordSystem]:
-    scales: list[xr.DataArray] = []
 
-    for scale_index, (scale_name, scale_tree) in enumerate(img.children.items()):
-        if scale_name != f"scale{scale_index}":
-            raise ValueError(f"Expecting scales to bein order and named 'scaleN', found {scale_name} at index {scale_index}")
-        match scale_tree.get("image"):
-            case None | xr.DataTree():
-                raise ValueError(f"Expecting each scale to have a DataArray at 'image'")
-            case xr.DataArray() as image:
-                pass
-        if set(image.dims) != set(ax.name for ax in intrinsic.axes):
-            raise ValueError(f"{scale_name}/image has dims inconsistent with coordinate system")
-        scales.append(image)
-
-    return scales, intrinsic
-
-
-class Image:
-    def __init__(self, scales: Sequence[xr.DataArray], intrinsic: CoordSystem, *, _private: Literal[True]):
-        self.scales: Final[Sequence[xr.DataArray]] = scales
+class MultiscaleRaster:
+    def __init__(
+        self, tree: xr.DataTree,
+        intrinsic: CoordSystem,
+        *,
+        _private: Literal[True],
+    ):
+        self._tree: Final[xr.DataTree] = tree
         self.intrinsic: Final[CoordSystem] = intrinsic
         super().__init__()
 
     @property
+    def scales(self) -> Sequence[xr.DataArray]:
+        out: list[xr.DataArray] = []
+        for _scale_name, scale_tree in self._tree.children.items():
+            scale = scale_tree["image"]
+            assert isinstance(scale, xr.DataArray)
+            out.append(scale)
+        return out
+
+    def coords(self) -> Sequence[Mapping[Axis, xri.RangeIndex]]:
+        out: list[Mapping[Axis, xri.RangeIndex]] = []
+        for scale in self.scales:
+            scale_coords: dict[Axis, xri.RangeIndex] = {}
+            for axis in self.intrinsic.axes:
+                ri = scale.coords[axis.name] # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+                assert isinstance(ri, xri.RangeIndex)
+                scale_coords[axis] = ri
+            out.append(scale_coords)
+        return out
+
+    @property
     def dtype(self) -> np.dtype[Any]:
         return self.scales[0].dtype
+
+    @classmethod
+    def parse(cls, img: xr.DataTree, intrinsic: CoordSystem) -> MultiscaleRaster:
+        if len(img.chliudren) == 0:
+            raise ValueError(f"No data in tree")
+        for scale_index, (scale_name, scale_tree) in enumerate(img.children.items()):
+            if scale_name != f"scale{scale_index}":
+                raise ValueError(f"Expecting scales to bein order and named 'scaleN', found {scale_name} at index {scale_index}")
+            match scale_tree.get("image"):
+                case None | xr.DataTree():
+                    raise ValueError(f"Expecting each scale to have a DataArray at 'image'")
+                case xr.DataArray() as image:
+                    pass
+            if set(image.dims) != set(ax.name for ax in intrinsic.axes):
+                raise ValueError(f"{scale_name}/image has dims inconsistent with coordinate system")
+        return MultiscaleRaster(tree=img, intrinsic=intrinsic, _private=True)
+
+    def sel(self, axis: Axis, extent: Extent) -> MultiscaleRaster:
+        assert axis in self.intrinsic.axes
+
+        start, stop = extent.to_start_stop()
+        ri = self.coords()[0][axis]
+        if ri.start <= ri.stop:
+            slc = slice(start, stop)
+        else:
+            slc = slice(stop, start)
+
+        return MultiscaleRaster(tree=self._tree.sel(indexers={axis.name: slc}), intrinsic=self.intrinsic, _private=True)
+
+    def box_sel(self, box: AxisAlignedBoundingBox) -> MultiscaleRaster:
+        raster = self
+        for axis, extent in box.extents.items():
+            raster = raster.sel(axis, extent)
+        return raster
+
+class Image:
+    def __init__(self, raster: MultiscaleRaster) -> None:
+        self._raster: Final[MultiscaleRaster] = raster
+        super().__init__()
 
     @classmethod
     def parse(cls, img: xr.DataTree, intrinsic: CoordSystem) -> Image:
-        levels, intrinsic = _validate_raster(img, intrinsic)
-        return Image(levels, intrinsic, _private=True)
+        return Image(MultiscaleRaster.parse(img, intrinsic))
 
-
-class Label:
-    def __init__(self, scales: Sequence[xr.DataArray], intrinsic: CoordSystem, *, _private: Literal[True]):
-        self.scales: Final[Sequence[xr.DataArray]] = scales
-        self.intrinsic: Final[CoordSystem] = intrinsic
-        super().__init__()
+    @property
+    def intrinsic(self) -> CoordSystem:
+        return self._raster.intrinsic
 
     @property
     def dtype(self) -> np.dtype[Any]:
-        return self.scales[0].dtype
+        return self._raster.dtype
+
+    def box_sel(self, box: AxisAlignedBoundingBox) -> Image:
+        return Image(self._raster.box_sel(box))
+
+
+class Label:
+    def __init__(self, raster: MultiscaleRaster) -> None:
+        self._raster: Final[MultiscaleRaster] = raster
+        super().__init__()
 
     @classmethod
     def parse(cls, img: xr.DataTree, intrinsic: CoordSystem) -> Label:
-        levels, intrinsic = _validate_raster(img, intrinsic)
-        return Label(levels, intrinsic, _private=True)
+        raster = MultiscaleRaster.parse(img, intrinsic)
+        if raster.dtype not in [np.dtype("uint8"), np.dtype("uint16"), np.dtype("uint32"), np.dtype("uint64")]:
+            raise TypeError("Expected labels to be integers")
+        return Label(raster)
+
+    @property
+    def intrinsic(self) -> CoordSystem:
+        return self._raster.intrinsic
+
+    @property
+    def dtype(self) -> np.dtype[Any]:
+        return self._raster.dtype
+
+    def box_sel(self, box: AxisAlignedBoundingBox) -> Label:
+        return Label(self._raster.box_sel(box))
 
 
 class Points:
@@ -221,10 +287,8 @@ class Extent:
         return Extent(start=minimum, length=maximum-minimum)
 
     def to_start_stop(self) -> tuple[float, float]:
-        if self.length >= 0:
-            return self.start, self.start + self.length
-        else:
-            return self.start + self.length, self.start
+        stop = self.start + self.length
+        return (min(self.start, stop), max(self.start, stop))
 
 @dataclass(frozen=True)
 class AxisAlignedBoundingBox:
