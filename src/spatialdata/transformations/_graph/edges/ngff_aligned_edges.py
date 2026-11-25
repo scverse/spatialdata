@@ -4,23 +4,24 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from typing import Final, cast
+from typing import Final
 from warnings import warn
 
 import numpy as np
 import xarray as xr
 import ome_zarr_models.v06.coordinate_transforms as ozm06ct
 
-from spatialdata._core.transformation_manager.transformations_facade import Points
 from spatialdata._types import ArrayLike
 from spatialdata.transformations._graph.edges import exceptions as ex
-from spatialdata.transformations._graph import Axis, vert
+from spatialdata.transformations._graph import vert
+from spatialdata.transformations._graph.vert import Axis
 
 class Point:
     def __init__(self, arr: xr.DataArray, axes: Sequence[Axis]):
         assert arr.shape == (len(axes), )
         self.arr = arr
         self.axes = axes
+        super().__init__()
 
     def as_xarray(self, *, axes_dim_name: str) -> xr.DataArray:
         return xr.DataArray(
@@ -38,6 +39,7 @@ class PointArray:
         assert points_by_axes.shape[1] == len(axes)
         self.points_by_axes = points_by_axes
         self.axes = axes
+        super().__init__()
 
     def as_xarray(self, *, points_dim_name: str, axes_dim_name: str) -> xr.DataArray:
         return xr.DataArray(
@@ -79,7 +81,7 @@ class PointArray:
             dim=points_dim
         )
         return PointArray(
-            points_by_axes=raw_concat.transpose(points_dim, axes_dim).value,
+            points_by_axes=raw_concat.transpose(points_dim, axes_dim).values,
             axes=self.axes,
         )
 
@@ -340,9 +342,10 @@ class AffineEdge(BaseTransformationEdge):
         )
 
     def transform_labeled_points(self, points: PointArray) -> PointArray:
-        assert self.input == points.axes
+        assert set(points.axes) == set(self.input.axes)
         raw_points = points.as_xarray(points_dim_name="points", axes_dim_name=self.INPUT_AXES)
-        raw_out = (self.linear @ raw_points) + self.translation
+        # FIXME: can we get the result correct instead of transposing?
+        raw_out = ((self.linear @ raw_points) + self.translation).transpose("points", self.OUTPUT_AXES)
         return PointArray.from_xarray(arr=raw_out, axes_dim_name=self.OUTPUT_AXES, points_dim_name="points")
 
     def transform_points(self, points: ArrayLike) -> ArrayLike:
