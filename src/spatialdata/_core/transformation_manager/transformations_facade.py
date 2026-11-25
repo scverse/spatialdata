@@ -14,10 +14,11 @@ from anndata import AnnData
 from geopandas import GeoDataFrame
 from spatialdata._io.io_zarr import DaskDataFrame
 
-from spatialdata._io.io_raster import Axis, BaseTransformationEdge
 from spatialdata.models.models import validate_table_attr_keys
 from spatialdata.models.types import ElementKey
 from spatialdata.transformations._graph import (
+    Axis,
+    BaseTransformationEdge,
     CoordSystem,
     TransformationGraph,
 )
@@ -154,6 +155,7 @@ class Table:
         self.target_element_col_name: Final[ObsColumnName] = target_element_col_name
         self.instance_id_col_name: Final[ObsColumnName] = instance_id_col_name
         self.all_referenced_elements: Final[frozenset[ElementKey]] = all_referenced_elements
+        super().__init__()
 
     @property
     def instance_ids(self) -> pd.Series[Any] | xr.DataArray:
