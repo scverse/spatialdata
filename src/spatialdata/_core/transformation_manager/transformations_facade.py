@@ -239,17 +239,19 @@ class AxisAlignedBoundingBox:
             stop.append(sto)
         return start, stop
 
-    def transform(self, transf: BaseTransformationEdge) -> AxisAlignedBoundingBox:
-        assert set(self.extents.keys()) == set(transf.input.axes)
-
+    def box_corners(self) -> PointArray:
         minimum, maximum = self.min_max()
         box_corners = list(itertools.product(*zip(minimum, maximum)))
-        box_corners = PointArray(
+        return PointArray(
             points_by_axes=np.asarray(box_corners),
             axes=list(self.extents.keys()),
         )
+
+    def transformed(self, transf: BaseTransformationEdge) -> AxisAlignedBoundingBox:
+        assert set(self.extents.keys()) == set(transf.input.axes)
+
+        box_corners = self.box_corners()
         affine = transf.to_affine() # FIXME: just apply the transform directly
-        assert affine is not None
         transformed_corners = affine.transform_labeled_points(box_corners)
         transformed_corners_xa = transformed_corners.as_xarray(points_dim_name="points", axes_dim_name="axes")
         transformed_min: list[float] = transformed_corners_xa.min(dim="points").values.tolist()

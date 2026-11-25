@@ -16,7 +16,6 @@ from spatialdata.transformations._graph import (
     Axis,
     BaseTransformationEdge,
     CoordSystem,
-    CsGen,
     IdentityEdge,
     IncompatibleCoordSystemsError,
     MapAxisEdge,
@@ -166,50 +165,6 @@ class BaseTransformation(ABC):
     ) -> BaseTransformationEdge:
 
         pass
-
-    def _to_ngff_transformation_edge_existing_output_cs(
-        self,
-        input_coordinate_system: CoordSystem,
-        output_coordinate_system: CoordSystem,
-        transformation_edge_name: str | None = None,
-    ) -> BaseTransformationEdge:
-        """
-        Convert the transformation to an NGFF transformation edge, creating its output coordinate system
-
-        Parameters
-        ----------
-        input_coordinate_system
-            The input coordinate system.
-        output_coordinate_system
-            Existing coordinate system to use as output
-        transformation_edge_name
-            Optional name for the transformation edge.
-
-        Returns
-        -------
-        A subclass of BaseTransformationEdge representing an equivalent NGFF coordinate transformation.
-        """
-
-        self.assert_input_output_cs_compatible(input_cs=input_coordinate_system, output_cs=output_coordinate_system)
-
-        return self._define_ngff_transformation_edge_given_valid_output_cs(
-            input_coordinate_system=input_coordinate_system,
-            output_coordinate_system=output_coordinate_system,
-        )
-
-    def assert_input_output_cs_compatible(self, input_cs: CoordSystem, output_cs: CoordSystem) -> None:
-
-        expected_cs = self._get_ngff_output_coordinate_system(
-            input_coordinate_system=input_cs,
-            output_coordinate_system_name="dummy",
-        )
-
-        if set(expected_cs.axes) != set(output_cs.axes):
-            raise IncompatibleTransformationOutputCoordinateSystemError(
-                input_coordinate_system_name=input_cs.name,
-                output_coordinate_system_name=output_cs.name,
-                transformation_class_name=self.__class__.__name__,
-            )
 
     def _get_ngff_output_coordinate_system(
         self,
@@ -1263,35 +1218,6 @@ class Sequence(BaseTransformation):
             transformations=converted_transformations,
         )
         return ngff_transformation
-
-    @override
-    def _define_ngff_transformation_edge_given_valid_output_cs(
-        self,
-        input_coordinate_system: CoordSystem,
-        output_coordinate_system: CoordSystem,
-        transformation_edge_name: str | None = None,
-    ) -> BaseTransformationEdge:
-
-        cs_gen = CsGen(base_name=f"Sequence_from_{input_coordinate_system.name}_to_{output_coordinate_system.name}")
-
-        individual_edges = []
-        current_input_cs = input_coordinate_system
-        for t in self.transformations[:-1]:
-            current_edge = t.to_ngff_transformation_edge_creating_output_cs(
-                input_coordinate_system=current_input_cs,
-                output_coordinate_system_name=cs_gen.get_unique_name(),
-                output_coordinate_system_virtual=True,
-            )
-            individual_edges.append(current_edge)
-            current_input_cs = current_edge.output
-
-        last_edge = self.transformations[-1]._define_ngff_transformation_edge_given_valid_output_cs(
-            input_coordinate_system=current_input_cs,
-            output_coordinate_system=output_coordinate_system,
-        )
-        individual_edges.append(last_edge)
-
-        return SequenceEdge(name=transformation_edge_name, transformations=individual_edges)
 
     def __eq__(self, other: Any) -> bool:
         if not isinstance(other, Sequence):
