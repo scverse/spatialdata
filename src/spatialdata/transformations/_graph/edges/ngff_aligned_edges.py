@@ -253,6 +253,10 @@ class AffineEdge(BaseTransformationEdge):
                 self.OUTPUT_AXES: list(output.axes)
             }
         )
+        self.affine = np.zeros((num_outputs + 1, num_inputs + 1))
+        self.affine[:-1, :-1] = self.linear
+        self.affine[:-1, -1] = self.translation
+        self.affine[-1, -1] = 1
 
         super().__init__(input=input, output=output, name=name)
 
@@ -315,12 +319,7 @@ class AffineEdge(BaseTransformationEdge):
         )
 
     def inverse(self, name: str | None = None) -> AffineEdge | None:
-        raw_affine = np.zeros((self.output.num_axes + 1, self.input.num_axes + 1))
-        raw_affine[:-1, :-1] = self.linear
-        raw_affine[:-1, -1] = self.translation
-        raw_affine[-1, -1] = 1
-
-        cond = np.linalg.cond(raw_affine)
+        cond = np.linalg.cond(self.affine)
         if cond > 1e10:
             warn(
                 f"Inverting an affine matrix with large condition number ({cond:.2e})",
@@ -329,7 +328,7 @@ class AffineEdge(BaseTransformationEdge):
             )
         try:
             # FIXME: I think there are more efficient/precise ways to invert a matrix
-            inv = np.linalg.inv(raw_affine)
+            inv = np.linalg.inv(self.affine)
         except np.linalg.LinAlgError:
             return None
         return AffineEdge(
@@ -370,6 +369,8 @@ class AffineEdge(BaseTransformationEdge):
         input: ozm06ct.CoordinateSystemIdentifier | None,
         output: ozm06ct.CoordinateSystemIdentifier | None,
     ) -> ozm06ct.Affine:
+        # FIXME: this relies on an axis order. Can we be sure that it will match whatever
+        # image is being tied to this coordinate system? Maybe it should take the order as a param?
         return ozm06ct.Affine(
             name=name,
             affine=tuple(tuple(row) for row in self.affine[:-1, :]),
