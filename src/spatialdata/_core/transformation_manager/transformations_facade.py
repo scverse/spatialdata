@@ -47,7 +47,7 @@ class MultiscaleRaster:
             out.append(scale)
         return out
 
-    def coords(self) -> Sequence[Mapping[Axis, xri.RangeIndex]]:
+    def level_coords(self) -> Sequence[Mapping[Axis, xri.RangeIndex]]:
         out: list[Mapping[Axis, xri.RangeIndex]] = []
         for scale in self.scales:
             scale_coords: dict[Axis, xri.RangeIndex] = {}
@@ -66,23 +66,28 @@ class MultiscaleRaster:
     def parse(cls, img: xr.DataTree, intrinsic: CoordSystem) -> MultiscaleRaster:
         if len(img.chliudren) == 0:
             raise ValueError(f"No data in tree")
-        for scale_index, (scale_name, scale_tree) in enumerate(img.children.items()):
-            if scale_name != f"scale{scale_index}":
-                raise ValueError(f"Expecting scales to bein order and named 'scaleN', found {scale_name} at index {scale_index}")
-            match scale_tree.get("image"):
+        for scale_index, (scale_key, scale_tree) in enumerate(img.children.items()):
+            if scale_key != f"scale{scale_index}":
+                raise ValueError(f"Expecting scales to bein order and named 'scaleN', found {scale_key} at index {scale_index}")
+            image_key = "image"
+            match scale_tree.get(image_key):
                 case None | xr.DataTree():
                     raise ValueError(f"Expecting each scale to have a DataArray at 'image'")
                 case xr.DataArray() as image:
                     pass
-            if set(image.dims) != set(ax.name for ax in intrinsic.axes):
-                raise ValueError(f"{scale_name}/image has dims inconsistent with coordinate system")
+            for ax in intrinsic.axes:
+                if ax.name not in image.dims:
+                    raise ValueError(f"{scale_key}/{image_key} has no dimension named '{ax.name}'")
+                if ax.name not in image.coords: # pyright: ignore [reportUnknownMemberType]
+                    raise ValueError(f"{scale_key}/{image_key} has no coords for axis '{ax.name}'")
+
         return MultiscaleRaster(tree=img, intrinsic=intrinsic, _private=True)
 
     def sel(self, axis: Axis, extent: Extent) -> MultiscaleRaster:
         assert axis in self.intrinsic.axes
 
         start, stop = extent.to_start_stop()
-        ri = self.coords()[0][axis]
+        ri = self.level_coords()[0][axis]
         if ri.start <= ri.stop:
             slc = slice(start, stop)
         else:
@@ -188,6 +193,9 @@ class Points:
             raise ValueError(f"instance key '{instance_key}' is not a name of any column")
         return Points(points=data, intrinisc=intrinsic, feature_key=feature_key, instance_key=instance_key)
 
+    def box_sel(self, box: AxisAlignedBoundingBox) -> Points:
+        raise NotImplementedError()
+
 
 class Shape:
     def __init__(self, raw: GeoDataFrame, intrinsic: CoordSystem):
@@ -203,6 +211,10 @@ class Shape:
     def parse(cls, raw: GeoDataFrame, csintrinsic: CoordSystem) -> Shape:
         # ShapesModel.validate(raw) # FIXME
         return Shape(raw, intrinsic=csintrinsic)
+
+    def box_sel(self, box: AxisAlignedBoundingBox) -> Shape:
+        raise NotImplementedError()
+
 
 ObsColumnName = NewType("ObsColumnName", str)
 
@@ -269,6 +281,9 @@ class Table:
             target_element_col_name=target_element_col_name,
             _private=True,
         )
+
+    def box_sel(self, box: AxisAlignedBoundingBox) -> Table:
+        raise NotImplementedError()
 
 
 class Extent:
@@ -339,18 +354,35 @@ class SpatialDataCore:
 
     _intrinsics: dict[ElementKey, CsVert]
 
-    def __init__(self, graph: TransformationGraph | None = None) -> None:
-        self._graph = graph or TransformationGraph()
+    def __init__(
+        self,
+        _private: Literal[True],
+        graph: TransformationGraph,
+        images: Mapping[ElementKey, Image],
+        labels: Mapping[ElementKey, Label],
+        points: Mapping[ElementKey, Points],
+        shapes: Mapping[ElementKey, Shape],
+        tables: Mapping[ElementKey, Table],
+        intrinsics: Mapping[ElementKey, CsVert],
+    ) -> None:
+        self._graph = graph
 
-        self._images = {}
-        self._labels = {}
-        self._points = {}
-        self._shapes = {}
+        self._images = dict(images)
+        self._labels = dict(labels)
+        self._points = dict(points)
+        self._shapes = dict(shapes)
+        self._tables = dict(tables)
 
-        self._tables = {}
-
-        self._intrinsics = {}
+        self._intrinsics = dict(intrinsics)
         super().__init__()
+
+    @classmethod
+    def empty(cls) -> SpatialDataCore:
+        return SpatialDataCore(
+            graph=TransformationGraph(),
+            images={}, intrinsics={}, labels={}, points={}, shapes={}, tables={},
+            _private=True
+        )
 
     @property
     def _registries(self) -> tuple[
@@ -446,14 +478,10 @@ class SpatialDataCore:
         """
         Removes an element. Also removes its intrinsic coordinate system if it's unsed and
         had been auto-created.
-
-        Parameters
-        ----------
-        key
-            The key of the element to remove.
         """
         for elements_dict in self._registries:
-            if (element := elements_dict.pop(key, None)):
+            # FIXME: fix dangling references in talbes and such?
+            if element := elements_dict.pop(key, None):
                 break
         else:
             raise KeyError(f"Not found: {key}. This is a bug in SpatialData")
@@ -472,42 +500,65 @@ class SpatialDataCore:
         return any(key in registry for registry in self._registries)
 
     def remove_transformation(self, transformation: Edge) -> None:
-        """
-        Remove a transformation edge from the graph.
-
-        Parameters
-        ----------
-        transformation
-            edge to be removed
-        """
         self._graph.remove_transformation(transformation)
         self._graph.verts().auto_created().isolated().drop()
 
     def remove_all_outgoing_transformations(self, *, origin: CsVert) -> None:
-        """
-        Remove all outgoing transformation edges of an element.
-
-        Parameters
-        ----------
-        origin
-            The coord system whose outgoing transformations should be removed.
-        """
         self._graph.assert_coordinate_system_exists(origin)
         for edge in self._graph.edges(fro=origin).collect(list):
             self._graph.remove_transformation(edge)
         self._graph.verts().auto_created().isolated().drop()
 
     def remove_all_incoming_transformations(self, target: CsVert) -> None:
-        """
-        Remove all incoming transformation edges of a coord system.
-
-        Parameters
-        ----------
-        target
-            The coord system whose transformations should be removed.
-        """
         self._graph.assert_coordinate_system_exists(target)
         for edge in self._graph.edges(to=target).collect(list):
             self._graph.remove_transformation(edge)
         self._graph.verts().auto_created().isolated().drop()
 
+    def bounding_box_query(self, target: CsVert, box: AxisAlignedBoundingBox) -> SpatialDataCore:
+        self._graph.assert_coordinate_system_exists(target)
+        # FIXME: could we tie bounding box directly with CsVert ?
+        if set(box.extents.keys()) != set(target.coord_system.axes):
+            raise ValueError(f"bounding box and target coordinate system don't have the same axes")
+
+        images: dict[ElementKey, Image] = {}
+        labels: dict[ElementKey, Label] = {}
+        points: dict[ElementKey, Points] = {}
+        shapes: dict[ElementKey, Shape] = {}
+        tables: dict[ElementKey, Table] = {}
+
+        for registry in self._registries:
+            for element_key, element in registry.items():
+                if isinstance(element, Table):
+                    raise NotImplementedError()
+
+                intrinsic = self._intrinsics[element_key]
+                target_to_intrinsic = self._graph.shortest_paths(fro=target, to=intrinsic).first()
+                if target_to_intrinsic is not None:
+                    transform_to_intrinsic = target_to_intrinsic.to_transform()
+                else:
+                    intrinsic_to_target = self._graph.shortest_paths(fro=intrinsic, to=target).first()
+                    if intrinsic_to_target is None:
+                        raise ValueError(f"There is no transformation path between target and {element_key} intrinsic")
+                    transform_to_intrinsic = intrinsic_to_target.to_transform().inverse()
+                    if transform_to_intrinsic is None:
+                        raise ValueError(f"Only path between target and {element_key} is reverse, but transformations are not invertible")
+
+                intrinsic_box = box.transformed(transform_to_intrinsic)
+                cropped = element.box_sel(intrinsic_box)
+                match cropped:
+                    case Image():
+                        images[element_key] = cropped
+                    case Label():
+                        labels[element_key] = cropped
+                    case Points():
+                        points[element_key] = cropped
+                    case Shape():
+                        shapes[element_key] = cropped
+
+        return SpatialDataCore(
+            graph=self._graph.clone(),
+            images=images, labels=labels, points=points, shapes=shapes, tables=tables,
+            intrinsics=dict(self._intrinsics),
+            _private=True
+        )

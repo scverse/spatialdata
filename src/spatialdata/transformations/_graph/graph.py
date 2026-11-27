@@ -6,14 +6,15 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 import uuid
 from collections.abc import Sequence
-from typing import Any, Callable, Final, Iterator, NamedTuple, Type, TypedDict, override
+from typing import Any, Callable, Final, Iterator, NamedTuple, Type, TypedDict, override, cast
+import itertools
 
 import networkx as nx
 import ome_zarr_models.v06.coordinate_transforms as ozm06ct
 
 from spatialdata.literals import TRANSFORM_KEY
 from spatialdata.models.types import ElementKey
-from spatialdata.transformations._graph.edges.ngff_aligned_edges import BaseTransformationEdge, SequenceEdge
+from spatialdata.transformations._graph.edges.ngff_aligned_edges import BaseTransformationEdge, IdentityEdge, SequenceEdge
 from spatialdata.transformations._graph.exceptions import (
     CoordinateSystemHasTransformationsError,
     CoordinateSystemNotFoundError,
@@ -263,6 +264,7 @@ class Edges:
         self.edges = edges
         self.graph = graph
         self.filters = filters
+        super().__init__()
 
     def __iter__(self) -> Edges:
         return self
@@ -277,22 +279,22 @@ class Edges:
         return Edges(edges=self.edges, graph=self.graph, filters=[*self.filters, filter])
 
     def directed(self, *, fro: CsVert, to: CsVert) -> Edges:
-        def filter(edge: Edge, g: TransformationGraph) -> bool:
+        def filter(edge: Edge, _g: TransformationGraph) -> bool:
             return edge.origin == fro and edge.target == to
         return self.filter(filter)
 
     def transf_is(self, classes: tuple[Type[BaseTransformationEdge], ...]) -> Edges:
-        def filter(edge: Edge, g: TransformationGraph) -> bool:
+        def filter(edge: Edge, _g: TransformationGraph) -> bool:
             return isinstance(edge.attrs["transform"], classes)
         return self.filter(filter)
 
     def containing(self, cs: CsVert) -> Edges:
-        def filter(edge: Edge, graph: TransformationGraph) -> bool:
+        def filter(edge: Edge, _g: TransformationGraph) -> bool:
             return edge.origin == cs or edge.target == cs
         return self.filter(filter)
 
     def between(self, cs1: CsVert, cs2: CsVert) -> Edges:
-        def filter(edge: Edge, graph: TransformationGraph) -> bool:
+        def filter(edge: Edge, _g: TransformationGraph) -> bool:
             if (edge.origin, edge.target) == (cs1, cs2):
                 return True
             if (edge.origin, edge.target) == (cs2, cs1):
@@ -301,7 +303,7 @@ class Edges:
         return self.filter(filter)
 
     def ngff_siblings(self) -> Edges:
-        def filter(edge: Edge, graph: TransformationGraph) -> bool:
+        def filter(edge: Edge, _graph: TransformationGraph) -> bool:
             return edge.is_horizontal_in_ngff()
         return self.filter(filter=filter)
 
@@ -320,10 +322,54 @@ class Edges:
         for edge in self.collect(list):
             self.graph.remove_transformation(edge)
 
+@dataclass(frozen=True)
+class EdgePath:
+    origin: CsVert
+    target: CsVert
+    edges: Sequence[Edge]
+
+    def to_transform(self) -> BaseTransformationEdge:
+        if len(self.edges) == 0:
+            return IdentityEdge(input=self.origin.coord_system, output=self.target.coord_system, name=None)
+        return SequenceEdge(
+            transformations=[e.attrs["transform"] for e in self.edges]
+        )
+
+type PathFilter = Callable[[EdgePath, TransformationGraph], bool]
+
+class EdgePaths:
+    def __init__(
+        self, paths: Iterator[EdgePath], graph: TransformationGraph, filters: Sequence[PathFilter]
+    ) -> None:
+        self.paths = paths
+        self.graph = graph
+        self.filters = filters
+        super().__init__()
+
+    def __iter__(self) -> EdgePaths:
+        return self
+
+    def __next__(self) -> EdgePath:
+        for p in self.paths:
+            if all(f(p, self.graph) for f  in self.filters):
+                return p
+        raise StopIteration()
+
+    def filter(self, filter: Callable[[EdgePath, TransformationGraph], bool]) -> EdgePaths:
+        return EdgePaths(paths=self.paths, graph=self.graph, filters=[*self.filters, filter])
+
+    def map[T](self, f: Callable[[EdgePath], T]) -> Iterator[T]:
+        return map(f, self.paths)
+
+    def first(self) -> EdgePath | None:
+        try:
+            return next(self.paths)
+        except StopIteration:
+            return None
 
 
 class TransformationGraph:
-    def __init__(self) -> None:
+    def __init__(self, inner: nx.MultiDiGraph[CsVert, dict[str, None], EdgeAttrs] | None = None) -> None:
         """
         Initialize a TransformationManager with empty graph and mappings.
 
@@ -333,6 +379,12 @@ class TransformationGraph:
         # self._graph: nx.MultiDiGraph[CoordSystem, dict[str, Any], dict[str, BaseTransformationEdge]] = nx.MultiDiGraph()
         self._graph: nx.MultiDiGraph[CsVert, dict[str, None], EdgeAttrs] = nx.MultiDiGraph()
         # MultiDiGraph with CoordSystem objects as nodes and BaseTransformationEdge as edge attributes
+        super().__init__()
+
+    def clone(self) -> TransformationGraph:
+        return TransformationGraph(
+            nx.MultiDiGraph(self._graph) # FIXME: double check mutability
+        )
 
     def verts(self) -> Verts:
         return Verts(filters=[], graph=self, verts=iter(self._graph.nodes))
@@ -387,6 +439,20 @@ class TransformationGraph:
     def remove_vert(self, vert: CsVert):
         self.assert_coordinate_system_exists(vert)
         self._graph.remove_node(vert)
+
+    def _shortest_paths(self, fro: CsVert, to: CsVert) -> Iterator[EdgePath]:
+        g = cast(nx.MultiDiGraph[CsVert, Any, Any], self._graph) #FIXME: can we not cast?
+        for verts_along_path in nx.all_shortest_paths(g, fro, to):
+            # verts_along_path looks like this [V1, V2, V3]
+            edge_bundles_between_verts = [ # e.g. [(V1_to_V2, some_other_V1_to_V2), (V2_to_v3)]
+                self.edges(fro=src, to=tgt).collect(tuple)
+                for src, tgt in itertools.pairwise(verts_along_path)
+            ]
+            for raw_edge_path in itertools.product(*edge_bundles_between_verts):
+                yield EdgePath(fro, to, raw_edge_path)
+
+    def shortest_paths(self, fro: CsVert, to: CsVert) -> EdgePaths:
+        return EdgePaths(self._shortest_paths(fro, to), graph=self, filters=[])
 
     def assert_coordinate_system_exists(self, cs: CsVert) -> None:
         """
@@ -598,10 +664,7 @@ class TransformationGraph:
             if len(set(path)) != len(path):
                 raise TransformationPathNotSimple([x.name for x in path])
 
-        expected_intermediate_transformation_edge_keys = set[str]()
-        if expected_intermediate_edge_keys is not None:
-            for edge_key in expected_intermediate_edge_keys:
-                expected_intermediate_transformation_edge_keys |= {edge_key}
+        expected_intermediate_transformation_edge_keys = set(expected_intermediate_edge_keys or ())
 
         all_sequences: list[SequenceEdge] = []
         deduplicated_paths = list({repr(x): x for x in paths}.values())
@@ -674,7 +737,6 @@ class TransformationGraph:
             are not specified in `expeceted_intermediate_transformations` for disambiguation.
         """
         try:
-            from typing import cast
             g = cast(nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]], self._graph) #FIXME: can we not cast?
             paths = list(nx.all_shortest_paths(g, source=source, target=target))
         except nx.NetworkXNoPath as nxe:
