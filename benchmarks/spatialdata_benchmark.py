@@ -109,3 +109,28 @@ class TimeQueriesWithScaleTransformations:
             max_coordinate=[x_max, y_max],
             target_coordinate_system="global",
         )
+
+
+class TimeLabelCentroids:
+    """Centroids and areas of segmentation-like labels (~40 px cells), computed chunk by chunk."""
+
+    params = [4096, 16384]
+    param_names = ["side"]
+
+    def setup(self, side: int) -> None:
+        import dask.array as da
+
+        from spatialdata.models import Labels2DModel
+
+        cell = 40
+        y = da.arange(side, chunks=1024)[:, None]
+        x = da.arange(side, chunks=1024)[None, :]
+        lab = (y // cell) * (side // cell + 1) + x // cell + 1
+        lab = da.where((y % cell < 4) | (x % cell < 4), 0, lab).astype(np.uint32)
+        self.labels = Labels2DModel.parse(lab.persist(), dims=("y", "x"))
+
+    def time_get_centroids(self, _side: int) -> None:
+        sd.get_centroids(self.labels, return_area=True)
+
+    def peakmem_get_centroids(self, _side: int) -> None:
+        sd.get_centroids(self.labels, return_area=True)
