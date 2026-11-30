@@ -741,7 +741,7 @@ def test_locate_value(sdata_query_aggregation):
 def test_single_table_region_matches_exact_element_name():
     shapes = ShapesModel.parse(GeoDataFrame(geometry=[Point(0, 0)], data={"radius": [1.0]}))
     table = TableModel.parse(
-        AnnData(obs=pd.DataFrame({"region": ["cells"], "id": [0], "score": [5]}, index=["0"])),
+        AnnData(obs=pd.DataFrame({"region": pd.Categorical(["cells"]), "id": [0], "score": [5]}, index=["0"])),
         region="cells",
         region_key="region",
         instance_key="id",
@@ -750,7 +750,8 @@ def test_single_table_region_matches_exact_element_name():
 
     assert get_element_annotators(sdata, "cell") == set()
     assert get_element_annotators(sdata, "cells") == {"scores"}
-    assert _locate_value("score", sdata=sdata, element_name="cell", table_name="scores") == []
+    with pytest.raises(ValueError, match="score"):
+        get_values("score", sdata=sdata, element_name="cell", table_name="scores")
     values = get_values("score", sdata=sdata, element_name="cells", table_name="scores")
     assert values["score"].tolist() == [5]
 
