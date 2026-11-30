@@ -13,7 +13,6 @@ import pandas as pd
 from dask.dataframe import DataFrame as DaskDataFrame
 from anndata import AnnData
 from geopandas import GeoDataFrame
-from spatialdata._io.io_zarr import DaskDataFrame
 
 from spatialdata.models.models import validate_table_attr_keys
 from spatialdata.models.types import ElementKey
@@ -25,6 +24,16 @@ from spatialdata.transformations._graph import (
 )
 from spatialdata.transformations._graph.edges.ngff_aligned_edges import PointArray
 from spatialdata.transformations._graph.graph import AutoCreated, CsVert, Edge, Provenance
+
+IndexOrCoord = xr.DataArray | xri.RangeIndex | xri.PandasIndex
+
+def try_get_coords_or_index(array: xr.DataArray, axis: Axis) -> IndexOrCoord:
+    coords_or_index =array.xindexes.get(axis.name) # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+    if coords_or_index is None:
+        coords_or_index = array.coords.get(axis.name) # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+    if not isinstance(coords_or_index, IndexOrCoord):
+        raise TypeError(f"Can't handle index for axis '{axis.name}' of type {type(coords_or_index)}") # pyright: ignore [reportUnknownArgumentType]
+    return coords_or_index
 
 
 class MultiscaleRaster:
@@ -47,16 +56,11 @@ class MultiscaleRaster:
             out.append(scale)
         return out
 
-    def level_coords(self) -> Sequence[Mapping[Axis, xri.RangeIndex]]:
-        out: list[Mapping[Axis, xri.RangeIndex]] = []
-        for scale in self.scales:
-            scale_coords: dict[Axis, xri.RangeIndex] = {}
-            for axis in self.intrinsic.axes:
-                ri = scale.coords[axis.name] # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
-                assert isinstance(ri, xri.RangeIndex)
-                scale_coords[axis] = ri
-            out.append(scale_coords)
-        return out
+    def level_coords(self) -> Sequence[Mapping[Axis, IndexOrCoord]]:
+        return [
+            {ax: try_get_coords_or_index(img, ax) for ax in self.intrinsic.axes}
+            for img in self.scales
+        ]
 
     @property
     def dtype(self) -> np.dtype[Any]:
@@ -64,7 +68,7 @@ class MultiscaleRaster:
 
     @classmethod
     def parse(cls, img: xr.DataTree, intrinsic: CoordSystem) -> MultiscaleRaster:
-        if len(img.chliudren) == 0:
+        if len(img.children) == 0:
             raise ValueError(f"No data in tree")
         for scale_index, (scale_key, scale_tree) in enumerate(img.children.items()):
             if scale_key != f"scale{scale_index}":
@@ -78,22 +82,43 @@ class MultiscaleRaster:
             for ax in intrinsic.axes:
                 if ax.name not in image.dims:
                     raise ValueError(f"{scale_key}/{image_key} has no dimension named '{ax.name}'")
-                if ax.name not in image.coords: # pyright: ignore [reportUnknownMemberType]
-                    raise ValueError(f"{scale_key}/{image_key} has no coords for axis '{ax.name}'")
+                coords_or_index = try_get_coords_or_index(image, ax)
+                match coords_or_index:
+                    case xr.DataArray():
+                        coords_series = coords_or_index.to_series()
+                    case xri.PandasIndex():
+                        coords_series = coords_or_index.index
+                    case xri.RangeIndex():
+                        continue # always monotonic, i think
+                if not (coords_series.is_monotonic_increasing or coords_series.is_monotonic_decreasing):
+                    raise ValueError(f"Coords for axis {ax.name} are not monotonic")
 
         return MultiscaleRaster(tree=img, intrinsic=intrinsic, _private=True)
 
     def sel(self, axis: Axis, extent: Extent) -> MultiscaleRaster:
         assert axis in self.intrinsic.axes
 
-        start, stop = extent.to_start_stop()
-        ri = self.level_coords()[0][axis]
-        if ri.start <= ri.stop:
-            slc = slice(start, stop)
-        else:
-            slc = slice(stop, start)
+        coords_or_index = self.level_coords()[0][axis]
+        match coords_or_index:
+            case xr.DataArray():
+                increasing: bool = (coords_or_index[0] < coords_or_index[-1]).item()
+                method = None
+            case xri.PandasIndex():
+                increasing = coords_or_index.index.is_monotonic_increasing
+                method = None
+            case xri.RangeIndex():
+                increasing = coords_or_index.start < coords_or_index.stop
+                method = "nearest"
 
-        return MultiscaleRaster(tree=self._tree.sel(indexers={axis.name: slc}), intrinsic=self.intrinsic, _private=True)
+        start, stop = extent.to_start_stop(mode="increasing" if increasing else "decreasing")
+        slc = slice(start, stop)
+        cropped_tree = self._tree.sel(indexers={axis.name: slc}, method=method)
+
+        return MultiscaleRaster(
+            tree=cropped_tree,
+            intrinsic=self.intrinsic,
+            _private=True
+        )
 
     def box_sel(self, box: AxisAlignedBoundingBox) -> MultiscaleRaster:
         raster = self
@@ -205,7 +230,7 @@ class Shape:
 
     @property
     def dtype(self) -> np.dtype[Any] | ExtensionDtype:
-        return self._shape.index.dtype # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+        return self._shape.index.dtype
 
     @classmethod
     def parse(cls, raw: GeoDataFrame, csintrinsic: CoordSystem) -> Shape:
@@ -301,25 +326,31 @@ class Extent:
         maximum = max(start,stop)
         return Extent(start=minimum, length=maximum-minimum)
 
-    def to_start_stop(self) -> tuple[float, float]:
+    def to_start_stop(self, *, mode: Literal["increasing", "decreasing"]) -> tuple[float, float]:
         stop = self.start + self.length
-        return (min(self.start, stop), max(self.start, stop))
+        minimum = min(self.start, stop)
+        maximum = max(self.start, stop)
+        match mode:
+            case "increasing":
+                return minimum, maximum
+            case "decreasing":
+                return maximum, minimum
 
 @dataclass(frozen=True)
 class AxisAlignedBoundingBox:
     extents: Mapping[Axis, Extent]
 
-    def min_max(self) -> tuple[Sequence[float], Sequence[float]]:
+    def to_start_stop(self) -> tuple[Sequence[float], Sequence[float]]:
         start: list[float] = []
         stop: list[float] = []
         for _, ext in self.extents.items():
-            sta, sto = ext.to_start_stop()
+            sta, sto = ext.to_start_stop(mode="increasing")
             start.append(sta)
             stop.append(sto)
         return start, stop
 
     def box_corners(self) -> PointArray:
-        minimum, maximum = self.min_max()
+        minimum, maximum = self.to_start_stop()
         box_corners = list(itertools.product(*zip(minimum, maximum)))
         return PointArray(
             points_by_axes=np.asarray(box_corners),

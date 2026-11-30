@@ -199,7 +199,7 @@ class Verts:
         return self.filter(lambda v, _: v.name == name)
 
     def first(self) -> CsVert | None:
-        for vert in self.verts:
+        for vert in self:
             return vert
         return None
 
@@ -247,7 +247,7 @@ class Verts:
         return f(self)
 
     def any(self) -> bool:
-        for _ in self.verts:
+        for _ in self:
             return True
         return False
 
@@ -314,7 +314,7 @@ class Edges:
         return f(self)
 
     def any(self) -> bool:
-        for _ in self.edges:
+        for _ in self:
             return True
         return False
 
@@ -363,7 +363,7 @@ class EdgePaths:
 
     def first(self) -> EdgePath | None:
         try:
-            return next(self.paths)
+            return next(self)
         except StopIteration:
             return None
 
@@ -377,7 +377,9 @@ class TransformationGraph:
         as well as a mapping of element names to their respective coordinate systems.
         """
         # self._graph: nx.MultiDiGraph[CoordSystem, dict[str, Any], dict[str, BaseTransformationEdge]] = nx.MultiDiGraph()
-        self._graph: nx.MultiDiGraph[CsVert, dict[str, None], EdgeAttrs] = nx.MultiDiGraph()
+        self._graph: nx.MultiDiGraph[CsVert, dict[str, None], EdgeAttrs] = (
+            nx.MultiDiGraph() if inner is None else inner
+        )
         # MultiDiGraph with CoordSystem objects as nodes and BaseTransformationEdge as edge attributes
         super().__init__()
 
@@ -441,7 +443,9 @@ class TransformationGraph:
         self._graph.remove_node(vert)
 
     def _shortest_paths(self, fro: CsVert, to: CsVert) -> Iterator[EdgePath]:
-        g = cast(nx.MultiDiGraph[CsVert, Any, Any], self._graph) #FIXME: can we not cast?
+        g = cast("nx.MultiDiGraph[CsVert, Any, Any]", self._graph) #FIXME: can we not cast?
+        if not nx.has_path(g, fro, to):
+            return
         for verts_along_path in nx.all_shortest_paths(g, fro, to):
             # verts_along_path looks like this [V1, V2, V3]
             edge_bundles_between_verts = [ # e.g. [(V1_to_V2, some_other_V1_to_V2), (V2_to_v3)]
@@ -737,7 +741,7 @@ class TransformationGraph:
             are not specified in `expeceted_intermediate_transformations` for disambiguation.
         """
         try:
-            g = cast(nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]], self._graph) #FIXME: can we not cast?
+            g = cast("nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]]", self._graph) #FIXME: can we not cast?
             paths = list(nx.all_shortest_paths(g, source=source, target=target))
         except nx.NetworkXNoPath as nxe:
             raise TransformationPathNotFoundError(source.name, target.name) from nxe
@@ -787,7 +791,7 @@ class TransformationGraph:
         """
         try:
             from typing import cast
-            g = cast(nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]], self._graph) #FIXME: can we not cast?
+            g = cast("nx.MultiDiGraph[CsVert, dict[str, Any], dict[str, Any]]", self._graph) #FIXME: can we not cast?
             paths = list(nx.all_simple_paths(g, source=source_cs, target=target_cs))
         except nx.NetworkXNoPath as nxe:
             raise TransformationPathNotFoundError(source_cs.name, target_cs.name) from nxe
