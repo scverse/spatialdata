@@ -738,6 +738,23 @@ def test_locate_value(sdata_query_aggregation):
     )
 
 
+def test_single_table_region_matches_exact_element_name():
+    shapes = ShapesModel.parse(GeoDataFrame(geometry=[Point(0, 0)], data={"radius": [1.0]}))
+    table = TableModel.parse(
+        AnnData(obs=pd.DataFrame({"region": ["cells"], "id": [0], "score": [5]}, index=["0"])),
+        region="cells",
+        region_key="region",
+        instance_key="id",
+    )
+    sdata = SpatialData(shapes={"cell": shapes.copy(), "cells": shapes}, tables={"scores": table})
+
+    assert get_element_annotators(sdata, "cell") == set()
+    assert get_element_annotators(sdata, "cells") == {"scores"}
+    assert _locate_value("score", sdata=sdata, element_name="cell", table_name="scores") == []
+    values = get_values("score", sdata=sdata, element_name="cells", table_name="scores")
+    assert values["score"].tolist() == [5]
+
+
 def test_get_values_df_shapes(sdata_query_aggregation):
     # test with a single value, in the dataframe; using sdata + element_name
     v = get_values(
