@@ -361,6 +361,22 @@ def test_aggregate_image_by_labels(labels_blobs, image_schema, labels_schema) ->
     assert len(out) == 3
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_aggregate_image_by_labels_background_is_optional(background):
+    label_values = np.array([[1, 1, 2], [1, 2, 0 if background else 2]], dtype=np.int32)
+    image_values = np.arange(6).reshape(2, 3)
+    labels = Labels2DModel.parse(label_values)
+    image = Image2DModel.parse(image_values[np.newaxis, ...])
+
+    table = aggregate(values=image, by=labels, agg_func="mean").tables["table"]
+
+    assert table.obs["instance_id"].tolist() == [1, 2]
+    np.testing.assert_allclose(
+        table.X.toarray().ravel(),
+        [image_values[label_values == label].mean() for label in (1, 2)],
+    )
+
+
 @pytest.mark.parametrize("multiscale_values", [False, True])
 @pytest.mark.parametrize("multiscale_by", [False, True])
 def test_aggregate_image_by_labels_multiscale(

@@ -330,7 +330,7 @@ def _aggregate_image_by_labels(
     index = kwargs.get("zone_ids")  # `zone_ids` allows the user to select specific labels to aggregate by
     if index is None:
         index = np.array(da.array.unique(by.data))
-        assert np.array(index == np.insert(zones, 0, 0)).all(), "Index mismatch between zonal stats and labels."
+        assert np.array_equal(index[index != 0], zones), "Index mismatch between zonal stats and labels."
     return ad.AnnData(
         X,
         obs=pd.DataFrame(index=zones.astype(str)),
