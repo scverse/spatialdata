@@ -323,6 +323,9 @@ class Extent:
         self.length = length
         super().__init__()
 
+    def __repr__(self) -> str:
+        return f"<{self.__class__.__name__}(start={self.start}, length={self.length})>"
+
     @classmethod
     def from_min_max(cls, start: float, stop: float) -> Extent:
         minimum = min(start, stop)
@@ -341,29 +344,54 @@ class Extent:
 
     @classmethod
     def from_range_index(cls, index: xri.RangeIndex) -> Extent:
-        last = index.start + (index.size * index.step)
+        last_offset = max(0, index.size - 1)
         return Extent(
             start=index.start,
-            length=last - index.start
+            length=last_offset * index.step,
         )
 
-    def clamped(self, other: Extent) -> Extent:
+    def clamped(self, other: Extent) -> Extent | None:
+        """Intersection of this extent with ``other`` (bounds inclusive), or ``None`` if they don't overlap."""
         self_start, self_stop = self.to_start_stop(mode="increasing")
         other_start, other_stop = other.to_start_stop(mode="increasing")
 
         left = max(self_start, other_start)
         right = min(self_stop, other_stop)
+        if left > right:
+            return None
 
-        return Extent.from_min_max(left, right)
+        return Extent(start=left, length=right - left)
+
+    def is_empty(self) -> bool:
+        return self.length == 0
+
+    def contains(self, point: float) -> bool:
+        lo, hi = self.to_start_stop(mode="increasing")
+        return lo <= point <= hi
+
+    def contains_offset(self, offset: int, index: xri.RangeIndex) -> bool:
+        index_value = index.start + offset * index.step
+        return self.contains(index_value)
 
     def to_range_index_isel_slice(self, index: xri.RangeIndex) -> slice:
         clamped = self.clamped(Extent.from_range_index(index))
-        idx_left, idx_right = clamped.to_start_stop(mode="increasing" if index.step > 0 else "decreasing")
+        if clamped is None:
+            return slice(0, 0)
+        left, right = clamped.to_start_stop(mode="increasing" if index.step > 0 else "decreasing")
 
-        isel_left = math.floor((idx_left - index.start) / index.step)
-        isel_right = math.ceil((idx_right - index.start) / index.step)
+        left_offset =  (left  - index.start).__truediv__(index.step).__floor__()
+        right_offset = (right - index.start).__truediv__(index.step).__ceil__()
 
-        return slice(isel_left, isel_right + 1)
+        def inside_clamped(offset: int) -> float:
+            idx_value = index.start + offset * index.step
+            return clamped.contains(idx_value)
+
+        while left_offset <= right_offset and not inside_clamped(left_offset):
+            left_offset += 1
+        while right_offset >= left_offset and not inside_clamped(right_offset):
+            right_offset -= 1
+
+        return slice(left_offset, right_offset + 1)
 
 
 @dataclass(frozen=True)
