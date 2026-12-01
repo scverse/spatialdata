@@ -18,6 +18,10 @@ class ElementKey:
         assert not self.namespace.is_absolute()
 
     @classmethod
+    def plain(cls, name: str) -> ElementKey:
+        return ElementKey(namespace=PurePosixPath(""), name=name)
+
+    @classmethod
     def from_path(cls, path: PurePosixPath) -> ElementKey:
         return ElementKey(namespace=path.parent, name=path.name)
 

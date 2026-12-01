@@ -2,6 +2,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import itertools
+import math
 from typing import Any, Collection, Final, Literal, NewType, Sequence
 from pandas.api.extensions import ExtensionDtype
 import warnings
@@ -38,43 +39,39 @@ def try_get_coords_or_index(array: xr.DataArray, axis: Axis) -> IndexOrCoord:
 
 class MultiscaleRaster:
     def __init__(
-        self, tree: xr.DataTree,
+        self,
+        original: xr.DataTree,
+        scales: Sequence[xr.DataArray],
         intrinsic: CoordSystem,
         *,
         _private: Literal[True],
     ):
-        self._tree: Final[xr.DataTree] = tree
+        self._original: Final[xr.DataTree] = original
+        self._scales = scales
         self.intrinsic: Final[CoordSystem] = intrinsic
         super().__init__()
-
-    @property
-    def scales(self) -> Sequence[xr.DataArray]:
-        out: list[xr.DataArray] = []
-        for _scale_name, scale_tree in self._tree.children.items():
-            scale = scale_tree["image"]
-            assert isinstance(scale, xr.DataArray)
-            out.append(scale)
-        return out
 
     def level_coords(self) -> Sequence[Mapping[Axis, IndexOrCoord]]:
         return [
             {ax: try_get_coords_or_index(img, ax) for ax in self.intrinsic.axes}
-            for img in self.scales
+            for img in self._scales
         ]
 
     @property
     def dtype(self) -> np.dtype[Any]:
-        return self.scales[0].dtype
+        return self._scales[0].dtype
 
     @classmethod
-    def parse(cls, img: xr.DataTree, intrinsic: CoordSystem) -> MultiscaleRaster:
-        if len(img.children) == 0:
+    def parse(cls, tree: xr.DataTree, intrinsic: CoordSystem) -> MultiscaleRaster:
+        if len(tree.children) == 0:
             raise ValueError(f"No data in tree")
-        for scale_index, (scale_key, scale_tree) in enumerate(img.children.items()):
+        scales: list[xr.DataArray] = []
+        for scale_index, (scale_key, scale_tree) in enumerate(tree.children.items()):
             if scale_key != f"scale{scale_index}":
                 raise ValueError(f"Expecting scales to bein order and named 'scaleN', found {scale_key} at index {scale_index}")
             image_key = "image"
-            match scale_tree.get(image_key):
+            image = scale_tree.get(image_key)
+            match image:
                 case None | xr.DataTree():
                     raise ValueError(f"Expecting each scale to have a DataArray at 'image'")
                 case xr.DataArray() as image:
@@ -89,33 +86,39 @@ class MultiscaleRaster:
                     case xri.PandasIndex():
                         coords_series = coords_or_index.index
                     case xri.RangeIndex():
-                        continue # always monotonic, i think
+                        continue # always monotonic
                 if not (coords_series.is_monotonic_increasing or coords_series.is_monotonic_decreasing):
                     raise ValueError(f"Coords for axis {ax.name} are not monotonic")
+            scales.append(image)
 
-        return MultiscaleRaster(tree=img, intrinsic=intrinsic, _private=True)
+        return MultiscaleRaster(original=tree, scales=scales, intrinsic=intrinsic, _private=True)
 
     def sel(self, axis: Axis, extent: Extent) -> MultiscaleRaster:
+        """Crops every scale level to the pixels whose ``axis`` label lies in ``extent`` (bounds inclusive)."""
         assert axis in self.intrinsic.axes
 
-        coords_or_index = self.level_coords()[0][axis]
-        match coords_or_index:
-            case xr.DataArray():
-                increasing: bool = (coords_or_index[0] < coords_or_index[-1]).item()
-                method = None
-            case xri.PandasIndex():
-                increasing = coords_or_index.index.is_monotonic_increasing
-                method = None
-            case xri.RangeIndex():
-                increasing = coords_or_index.start < coords_or_index.stop
-                method = "nearest"
-
-        start, stop = extent.to_start_stop(mode="increasing" if increasing else "decreasing")
-        slc = slice(start, stop)
-        cropped_tree = self._tree.sel(indexers={axis.name: slc}, method=method)
+        cropped_scales: list[xr.DataArray] = []
+        for scale in self._scales:
+            coords_or_index = try_get_coords_or_index(scale, axis)
+            match coords_or_index:
+                case xr.DataArray() as da:
+                    increasing: bool = (da[0] < da[-1]).item()
+                    start, stop = extent.to_start_stop(mode="increasing" if increasing else "decreasing")
+                    cropped = scale.sel(indexers={axis.name: slice(start, stop)}) # pyright: ignore [reportUnknownMemberType]
+                case xri.PandasIndex() as pd_idx:
+                    increasing = pd_idx.index.is_monotonic_increasing
+                    start, stop = extent.to_start_stop(mode="increasing" if increasing else "decreasing")
+                    cropped = scale.sel(indexers={axis.name: slice(start, stop)}) # pyright: ignore [reportUnknownMemberType]
+                case xri.RangeIndex() as range_index:
+                    # RangeIndex needs `sel(..., method='nearest') which produces different results from DataArray and
+                    # PandasIndex, so we have to derive the isel slice
+                    isel_slice = extent.to_range_index_isel_slice(range_index)
+                    cropped = scale.isel(indexers={axis.name: isel_slice})
+            cropped_scales.append(cropped)
 
         return MultiscaleRaster(
-            tree=cropped_tree,
+            original=self._original,
+            scales=cropped_scales,
             intrinsic=self.intrinsic,
             _private=True
         )
@@ -335,6 +338,33 @@ class Extent:
                 return minimum, maximum
             case "decreasing":
                 return maximum, minimum
+
+    @classmethod
+    def from_range_index(cls, index: xri.RangeIndex) -> Extent:
+        last = index.start + (index.size * index.step)
+        return Extent(
+            start=index.start,
+            length=last - index.start
+        )
+
+    def clamped(self, other: Extent) -> Extent:
+        self_start, self_stop = self.to_start_stop(mode="increasing")
+        other_start, other_stop = other.to_start_stop(mode="increasing")
+
+        left = max(self_start, other_start)
+        right = min(self_stop, other_stop)
+
+        return Extent.from_min_max(left, right)
+
+    def to_range_index_isel_slice(self, index: xri.RangeIndex) -> slice:
+        clamped = self.clamped(Extent.from_range_index(index))
+        idx_left, idx_right = clamped.to_start_stop(mode="increasing" if index.step > 0 else "decreasing")
+
+        isel_left = math.floor((idx_left - index.start) / index.step)
+        isel_right = math.ceil((idx_right - index.start) / index.step)
+
+        return slice(isel_left, isel_right + 1)
+
 
 @dataclass(frozen=True)
 class AxisAlignedBoundingBox:
