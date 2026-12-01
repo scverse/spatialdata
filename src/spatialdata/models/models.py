@@ -118,6 +118,20 @@ class RasterSchema:
         **kwargs: Any,
     ) -> DataTree: ...
 
+    @overload
+    @classmethod
+    def parse(
+        cls,
+        data: ArrayLike | DataArray | DaskArray,
+        dims: Sequence[str] | None = ...,
+        c_coords: str | list[str] | None = ...,
+        transformations: MappingToCoordinateSystem_t | None = ...,
+        scale_factors: ScaleFactors_t | None = ...,
+        method: Methods | None = ...,
+        chunks: Chunks_t | None = ...,
+        **kwargs: Any,
+    ) -> DataArray | DataTree: ...
+
     @classmethod
     def parse(
         cls,
@@ -622,7 +636,7 @@ class ShapesModel:
         Returns
         -------
         :class:`geopandas.GeoDataFrame`
-        """
+        """  # noqa: DOC102, DOC103 (parameters of the registered implementations)
         raise TypeError(f"ShapesModel.parse() does not support the type {type(data)}")
 
     @parse.register(np.ndarray)
@@ -788,7 +802,7 @@ class PointsModel:
         -----
         The order of the columns of the dataframe returned by the parser is not guaranteed to be the same as the order
         of the columns in the dataframe passed as an argument.
-        """
+        """  # noqa: DOC102, DOC103 (parameters of the registered implementations)
         raise TypeError(f"PointsModel.parse() does not support the type {type(data)}")
 
     @parse.register(np.ndarray)
