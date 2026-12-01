@@ -8,6 +8,7 @@ import annsel as an
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 from anndata import AnnData
 from geopandas import GeoDataFrame
 from shapely.geometry import Point
@@ -1514,3 +1515,25 @@ def test_join_element_and_table_without_shared_instances(
     assert (None if joined is None else joined.n_obs) == expected_table_rows
     if joined is not None:
         TableModel.validate(joined)
+
+
+@pytest.mark.parametrize("how", ["left", "inner", "right"])
+@pytest.mark.parametrize("match_rows", ["no", "left", "right"])
+def test_join_element_and_table_with_sparse_obsp(how: str, match_rows: str) -> None:
+    # The table is subset with a `pd.Index`; anndata < 0.12.8 fails on that when `obsp` is sparse (#832, #833).
+    element = ShapesModel.parse(
+        GeoDataFrame({"geometry": [Point(i, i) for i in range(3)], "radius": [1.0] * 3}, index=[1, 2, 3])
+    )
+    obs = pd.DataFrame({"region": pd.Categorical(["element"] * 4), "instance_id": [3, 1, 2, 4]})
+    adata = AnnData(X=np.zeros((4, 1)), obs=obs)
+    adata.obsp["distances"] = sp.csr_matrix(np.arange(16, dtype=float).reshape(4, 4))
+    table = TableModel.parse(adata, region="element", region_key="region", instance_key="instance_id")
+    sdata = SpatialData(shapes={"element": element}, tables={"table": table})
+
+    _, joined = join_spatialelement_table(
+        sdata=sdata, spatial_element_names="element", table_name="table", how=how, match_rows=match_rows
+    )
+    instance_ids = joined.obs["instance_id"].tolist()
+    assert sorted(instance_ids) == ([1, 2, 3, 4] if how == "right" else [1, 2, 3])
+    rows = [[3, 1, 2, 4].index(i) for i in instance_ids]
+    np.testing.assert_array_equal(joined.obsp["distances"].toarray(), np.arange(16.0).reshape(4, 4)[np.ix_(rows, rows)])
