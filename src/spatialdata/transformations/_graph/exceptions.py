@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, override
 
+from spatialdata.models.types import ElementKey
+
 if TYPE_CHECKING:
     pass
 
@@ -46,9 +48,9 @@ class ElementNotRegisteredToAnyCoordinateSystemError(KeyError):
         The name of the element that was not found.
     """
 
-    def __init__(self, element_name: str) -> None:
-        self.element_name: str = element_name
-        super().__init__(f"Element '{element_name}' has not been registered to any coordinate system.")
+    def __init__(self, element_key: ElementKey) -> None:
+        self.element_key: ElementKey = element_key
+        super().__init__(f"Element '{element_key}' has not been registered to any coordinate system.")
 
 
 class TransformationNotFoundError(KeyError):
@@ -85,9 +87,9 @@ class ElementAlreadyExistsError(ValueError):
         The name of the Element that already exists.
     """
 
-    def __init__(self, name: str) -> None:
-        self.name: str = name
-        super().__init__(f"Element '{name}' already exists in the transformation manager")
+    def __init__(self, key: ElementKey) -> None:
+        self.key: ElementKey = key
+        super().__init__(f"Element '{key}' already exists in the transformation manager")
 
 
 class InvalidPathError(ValueError):
@@ -226,9 +228,9 @@ class CoordinateSystemHasElementsError(ValueError):
         List of element names associated with the coordinate system.
     """
 
-    def __init__(self, name: str, associated_elements: list[str]) -> None:
+    def __init__(self, name: str, associated_elements: list[ElementKey]) -> None:
         self.name: str = name
-        self.associated_elements: list[str] = associated_elements
+        self.associated_elements: list[ElementKey] = associated_elements
         super().__init__(f"Coordinate system '{name}' has elements belonging to it: {associated_elements}")
 
 

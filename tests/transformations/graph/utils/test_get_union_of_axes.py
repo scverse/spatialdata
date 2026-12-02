@@ -75,7 +75,7 @@ def test_same_name_different_type(axis_x_space):
     """
     ``x`` as a spatial axis and ``x`` as a channel axis are distinct.
     """
-    axis_x_channel = Axis(name="x", type=NgffAxisType.CHANNEL)  # ad‑hoc, no fixture needed
+    axis_x_channel = Axis(name="x", type=NgffAxisType.CHANNEL, discrete=None)  # ad‑hoc, no fixture needed
     result = get_union_of_axes((axis_x_space, axis_x_channel))
     assert len(result) == 2
     # Reverse alphabetical: spatial ``x`` comes before channel ``x``

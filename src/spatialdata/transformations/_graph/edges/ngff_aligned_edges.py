@@ -8,36 +8,99 @@ from typing import Final
 from warnings import warn
 
 import numpy as np
-import ome_zarr_models.v06.coordinate_transforms as ozm06trans
+import xarray as xr
+import ome_zarr_models.v06.coordinate_transforms as ozm06ct
 
 from spatialdata._types import ArrayLike
-from spatialdata.literals import NgffAxisType
-from spatialdata.transformations._graph.edges.exceptions import (
-    AxisRedefinitionError,
-    DeterminantDifferentFromOne,
-    EmptyTransformSequenceError,
-    IncompatibleCoordSystemsError,
-    MissingAxisError,
-    NotOrthonormalError,
-    UnexpectedShapeError,
-    UnmappedAxisError,
-)
-from spatialdata.transformations._graph.vert import Axis, CoordSystem
+from spatialdata.transformations._graph.edges import exceptions as ex
+from spatialdata.transformations._graph import vert
+from spatialdata.transformations._graph.vert import Axis
+
+class Point:
+    def __init__(self, arr: xr.DataArray, axes: Sequence[Axis]):
+        assert arr.shape == (len(axes), )
+        self.arr = arr
+        self.axes = axes
+        super().__init__()
+
+    def as_xarray(self, *, axes_dim_name: str) -> xr.DataArray:
+        return xr.DataArray(
+            self.arr,
+            dims=[axes_dim_name],
+            coords={axes_dim_name: list(self.axes)}
+        )
+
+class PointArray:
+    points_by_axes: Final[ArrayLike]
+    axes: Final[Sequence[Axis]]
+
+    def __init__(self, *, points_by_axes: ArrayLike, axes: Sequence[Axis]):
+        assert len(points_by_axes.shape) == 2
+        assert points_by_axes.shape[1] == len(axes)
+        self.points_by_axes = points_by_axes
+        self.axes = axes
+        super().__init__()
+
+    def as_xarray(self, *, points_dim_name: str, axes_dim_name: str) -> xr.DataArray:
+        return xr.DataArray(
+            self.points_by_axes,
+            dims=[points_dim_name, axes_dim_name],
+            coords={axes_dim_name: self.axes},
+        )
+
+    @classmethod
+    def from_xarray(cls, arr: xr.DataArray, points_dim_name: str, axes_dim_name: str) -> PointArray:
+        expected_dims = (points_dim_name, axes_dim_name)
+        if arr.dims != expected_dims: # FIXME: too strict?
+            # FIXME: custom exception
+            raise KeyError(f"Expected array to have dims == {expected_dims}")
+
+        axes_coord = arr.coords.get(axes_dim_name) # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+        if axes_coord is None:
+            raise KeyError(f"No coords named {axes_dim_name}") # FIXME: custom exception
+
+        axes: list[Axis] = []
+        for axis in axes_coord.values: # pyright: ignore [reportUnknownMemberType, reportUnknownVariableType]
+            if not isinstance(axis, Axis):
+                raise TypeError(f"Expected items of '{axes_dim_name}' to be of type Axis")
+            axes.append(axis)
+
+        return PointArray(
+            points_by_axes=arr.data,
+            axes=axes,
+        )
+
+    def concat(self, other: PointArray) -> PointArray:
+        points_dim = "points"
+        axes_dim = "axes"
+        raw_concat = xr.concat(
+            [
+                self.as_xarray(points_dim_name=points_dim, axes_dim_name=axes_dim),
+                other.as_xarray(points_dim_name=points_dim, axes_dim_name=axes_dim),
+            ],
+            dim=points_dim
+        )
+        return PointArray(
+            points_by_axes=raw_concat.transpose(points_dim, axes_dim).values,
+            axes=self.axes,
+        )
+
+
 
 
 class BaseTransformationEdge(ABC):
     """Base class for all the transformations defined by the NGFF specification."""
 
-    input: Final[CoordSystem]
-    output: Final[CoordSystem]
+    input: Final[vert.CoordSystem]
+    output: Final[vert.CoordSystem]
     name: str | None
 
     def __init__(
         self,
         *,
         name: str | None = None,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         self.input = input
         self.output = output
@@ -80,7 +143,7 @@ class BaseTransformationEdge(ABC):
         """
         input_size = len(self.input.axes)
         if len(points.shape) != 2 or points.shape[1] != input_size:
-            raise UnexpectedShapeError(
+            raise ex.UnexpectedShapeError(
                 array_name="points",
                 expected_shape=f"(<number of points>, {self.input.num_axes})",
                 array_shape=points.shape,
@@ -111,13 +174,26 @@ class BaseTransformationEdge(ABC):
         """
         return SequenceEdge(transformations=[self, transformation], name=name)
 
+    @abstractmethod
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.AnyTransform:
+        pass
+
+
 
 class AffineEdge(BaseTransformationEdge):
     """The Affine transformation from the NGFF specification."""
 
-    linear: Final[ArrayLike]
-    translation: Final[ArrayLike]
-    affine: Final[ArrayLike]
+    INPUT_AXES = "input_axes"
+    OUTPUT_AXES = "output_axes"
+
+    linear: Final[xr.DataArray]
+    translation: Final[xr.DataArray]
 
     def __init__(
         self,
@@ -125,8 +201,8 @@ class AffineEdge(BaseTransformationEdge):
         name: str | None = None,
         linear: ArrayLike,
         translation: ArrayLike | None = None,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         """
         Parameters
@@ -155,18 +231,30 @@ class AffineEdge(BaseTransformationEdge):
 
         expected_linear_shape = (num_outputs, num_inputs)
         if linear.shape != expected_linear_shape:
-            raise UnexpectedShapeError(
+            raise ex.UnexpectedShapeError(
                 array_name="linear", array_shape=linear.shape, expected_shape=expected_linear_shape
             )
         expected_translation_shape = (num_outputs,)
         if translation.shape != expected_translation_shape:
-            raise UnexpectedShapeError(
+            raise ex.UnexpectedShapeError(
                 array_name="translation", array_shape=translation.shape, expected_shape=expected_translation_shape
             )
 
-        self.linear = linear
-        self.translation = translation
-
+        self.linear = xr.DataArray(
+            linear,
+            dims=[self.OUTPUT_AXES, self.INPUT_AXES],
+            coords={
+                self.OUTPUT_AXES: list(output.axes),
+                self.INPUT_AXES: list(input.axes),
+            }
+        )
+        self.translation = xr.DataArray(
+            translation,
+            dims=[self.OUTPUT_AXES],
+            coords={
+                self.OUTPUT_AXES: list(output.axes)
+            }
+        )
         self.affine = np.zeros((num_outputs + 1, num_inputs + 1))
         self.affine[:-1, :-1] = self.linear
         self.affine[:-1, -1] = self.translation
@@ -176,7 +264,7 @@ class AffineEdge(BaseTransformationEdge):
 
     def __repr__(self) -> str:
         s = super().__repr__() + "\n"
-        s += "\n".join(str(row) for row in self.affine)
+        s += f"linear: {self.linear}\ntranslation: {self.translation}"
         return s
 
     @classmethod
@@ -185,8 +273,8 @@ class AffineEdge(BaseTransformationEdge):
         *,
         name: str | None,
         affine_matrix: ArrayLike,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> AffineEdge:
         """Creates an AffineEdge from a raw affine matrix in homogenous coordinates
 
@@ -218,7 +306,7 @@ class AffineEdge(BaseTransformationEdge):
         )
 
     @classmethod
-    def mapping(cls, input: CoordSystem, output: CoordSystem, name: str | None = None) -> AffineEdge:
+    def mapping(cls, input: vert.CoordSystem, output: vert.CoordSystem, name: str | None = None) -> AffineEdge:
         """Create an AffineEdge that maps input axes to output axes of the same name."""
         linear: ArrayLike = np.zeros((output.num_axes, input.num_axes), dtype=float)
         for i, des_axis in enumerate(output.axes):
@@ -232,7 +320,7 @@ class AffineEdge(BaseTransformationEdge):
             name=name,
         )
 
-    def inverse(self, name: str | None = None) -> BaseTransformationEdge | None:
+    def inverse(self, name: str | None = None) -> AffineEdge | None:
         cond = np.linalg.cond(self.affine)
         if cond > 1e10:
             warn(
@@ -253,6 +341,13 @@ class AffineEdge(BaseTransformationEdge):
             name=name,
         )
 
+    def transform_labeled_points(self, points: PointArray) -> PointArray:
+        assert set(points.axes) == set(self.input.axes)
+        raw_points = points.as_xarray(points_dim_name="points", axes_dim_name=self.INPUT_AXES)
+        # FIXME: can we get the result correct instead of transposing?
+        raw_out = ((self.linear @ raw_points) + self.translation).transpose("points", self.OUTPUT_AXES)
+        return PointArray.from_xarray(arr=raw_out, axes_dim_name=self.OUTPUT_AXES, points_dim_name="points")
+
     def transform_points(self, points: ArrayLike) -> ArrayLike:
         """
         Transform points (coordinates).
@@ -263,13 +358,29 @@ class AffineEdge(BaseTransformationEdge):
             if `points`'s shape is incompatible with this transformation's input shape
         """
         self._validate_transform_points_shapes(points)
-        return (points @ self.linear.T) + self.translation
+        # FIXME: self.linear is a labeled DataArray and we should therefore probably stop taking plain np.ndarrays
+        return (points @ self.linear.values.T) + self.translation.values
 
     def to_affine(self, name: str | None = None) -> AffineEdge:
         return AffineEdge(
-            input=self.input, output=self.output, linear=self.linear, translation=self.translation, name=name
+            input=self.input, output=self.output, linear=self.linear.data, translation=self.translation.data, name=name
         )
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.Affine:
+        # FIXME: this relies on an axis order. Can we be sure that it will match whatever
+        # image is being tied to this coordinate system? Maybe it should take the order as a param?
+        return ozm06ct.Affine(
+            name=name,
+            affine=tuple(tuple(row) for row in self.affine[:-1, :]),
+            input=input,
+            output=output,
+        )
 
 class IdentityEdge(BaseTransformationEdge):
     """The Identity transformation from the NGFF specification."""
@@ -278,8 +389,8 @@ class IdentityEdge(BaseTransformationEdge):
         self,
         name: str | None,
         *,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         """
         Parameters
@@ -297,9 +408,8 @@ class IdentityEdge(BaseTransformationEdge):
             if `input` and `output` don't have the same number of axes
         """
         if input.num_axes != output.num_axes:
-            raise IncompatibleCoordSystemsError(
-                axes_error_message="Axes must have the same number of dimensions",
-                transformation_name=self.__class__.__name__,
+            raise ex.IncompatibleCoordSystemsError(
+                input=input, output=output, message="Axes must have the same number of dimensions"
             )
         super().__init__(input=input, output=output, name=name)
 
@@ -326,6 +436,18 @@ class IdentityEdge(BaseTransformationEdge):
             name=name,
         )
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.Identity:
+        return ozm06ct.Identity(
+            name=name,
+            input=input,
+            output=output,
+        )
 
 class MapAxisEdge(BaseTransformationEdge):
     """The MapAxis transformation from the NGFF specification."""
@@ -334,9 +456,9 @@ class MapAxisEdge(BaseTransformationEdge):
         self,
         *,
         name: str | None = None,
-        input: CoordSystem,
-        output: CoordSystem,
-        input_to_output: Mapping[Axis, Axis],
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
+        input_to_output: Mapping[vert.Axis, vert.Axis],
     ) -> None:
         """
         Parameters
@@ -367,7 +489,10 @@ class MapAxisEdge(BaseTransformationEdge):
         """
 
         if input.num_axes != output.num_axes:
-            raise IncompatibleCoordSystemsError(axes_error_message="Input and output must have the same number of axes")
+            raise ex.IncompatibleCoordSystemsError(
+                input=input, output=output, message="Input and output must have the same number of axes"
+            )
+
 
         unmapped_inputs = set(input.axes)
         unmapped_outputs = set(output.axes)
@@ -375,16 +500,16 @@ class MapAxisEdge(BaseTransformationEdge):
             try:
                 unmapped_inputs.remove(inp_ax)
             except KeyError as e:
-                raise MissingAxisError(axis_name=inp_ax.name, cs_name=input.name) from e
+                raise ex.MissingAxisError(axis=inp_ax, cs=input) from e
             try:
                 unmapped_outputs.remove(out_ax)
             except KeyError as e:
-                raise MissingAxisError(axis_name=out_ax.name, cs_name=output.name) from e
+                raise ex.MissingAxisError(axis=out_ax, cs=output) from e
 
         for ax in unmapped_inputs:
-            raise UnmappedAxisError(axis_name=ax.name, cs_name=input.name)
+            raise ex.UnmappedAxisError(axis=ax, cs=input)
         for ax in unmapped_outputs:
-            raise UnmappedAxisError(axis_name=ax.name, cs_name=output.name)
+            raise ex.UnmappedAxisError(axis=ax, cs=output)
 
         self.input_to_output = input_to_output
         super().__init__(input=input, output=output, name=name)
@@ -425,21 +550,35 @@ class MapAxisEdge(BaseTransformationEdge):
             inp_idx = self.input.axes.index(inp_ax)
             out_idx = self.output.axes.index(out_ax)
             linear[out_idx, inp_idx] = 1
-        return AffineEdge(linear=linear, input=self.input, output=self.output)
+        return AffineEdge(linear=linear, input=self.input, output=self.output, name=name)
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.MapAxis:
+        mapAxis: list[int] = [self.input.axes.index(out_ax) for out_ax in self.output.axes]
+        return ozm06ct.MapAxis(
+            name=name,
+            mapAxis=tuple(mapAxis),
+            input=input,
+            output=output,
+        )
 
 class ProjectAxisEdge(BaseTransformationEdge):
-    dropped_inputs: Final[set[Axis]]
-    created_outputs: Final[set[Axis]]
+    dropped_inputs: Final[set[vert.Axis]]
+    created_outputs: Final[set[vert.Axis]]
 
     def __init__(
         self,
         *,
         name: str | None = None,
-        input: CoordSystem,
-        output: CoordSystem,
-        dropped_inputs: set[Axis],
-        created_outputs: set[Axis],
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
+        dropped_inputs: set[vert.Axis],
+        created_outputs: set[vert.Axis],
     ) -> None:
         """
         Parameters
@@ -460,18 +599,20 @@ class ProjectAxisEdge(BaseTransformationEdge):
 
         for axis in dropped_inputs:
             if axis not in input.axes:
-                raise MissingAxisError(axis_name=axis.name, cs_name=input.name)
+                raise ex.MissingAxisError(axis=axis, cs=input)
         for axis in created_outputs:
             if axis not in output.axes:
-                raise MissingAxisError(axis_name=axis.name, cs_name=output.name)
+                raise ex.MissingAxisError(axis=axis, cs=output)
         if input.num_axes - len(dropped_inputs) + len(created_outputs) != output.num_axes:
             message = f"Can't map from {input} to {output}"
             if dropped_inputs:
                 message += f" dropping {dropped_inputs}"
             if created_outputs:
                 message += f" creating {created_outputs}"
-            raise IncompatibleCoordSystemsError(
-                axes_error_message=message,
+            raise ex.IncompatibleCoordSystemsError(
+                input=input,
+                output=output,
+                message=message,
             )
 
         self.dropped_inputs = set(dropped_inputs)
@@ -519,6 +660,20 @@ class ProjectAxisEdge(BaseTransformationEdge):
             name=name,
         )
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.ProjectAxis:
+        return ozm06ct.ProjectAxis(
+            name=name,
+            createdOutputs=tuple(self.output.axes.index(co) for co in self.created_outputs) or None,
+            droppedInputs=tuple(self.input.axes.index(di) for di in self.dropped_inputs) or None,
+            input=input,
+            output=output,
+        )
 
 class TranslationEdge(BaseTransformationEdge):
     """The Translation transformation from the NGFF specification."""
@@ -528,8 +683,8 @@ class TranslationEdge(BaseTransformationEdge):
         *,
         name: str | None = None,
         translation: ArrayLike,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         """
         Parameters
@@ -551,10 +706,13 @@ class TranslationEdge(BaseTransformationEdge):
             if `translation`'s shape doesn't match `input`
         """
         if input.num_axes != output.num_axes:
-            raise IncompatibleCoordSystemsError(axes_error_message="Number of input and output axes must be the same")
+            raise ex.IncompatibleCoordSystemsError(
+                input=input, output=output, message="Number of input and output axes must be the same"
+            )
+
         expected_translation_shape = (input.num_axes,)
         if translation.shape != expected_translation_shape:
-            raise UnexpectedShapeError(
+            raise ex.UnexpectedShapeError(
                 array_name="translation",
                 array_shape=translation.shape,
                 expected_shape=expected_translation_shape,
@@ -594,6 +752,20 @@ class TranslationEdge(BaseTransformationEdge):
             name=name,
         )
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.Translation:
+        return ozm06ct.Translation(
+            name=name,
+            input=input,
+            output=output,
+            translation=tuple(self.translation),
+        )
+
 
 class ScaleEdge(BaseTransformationEdge):
     """The Scale transformation from the NGFF specification."""
@@ -603,8 +775,8 @@ class ScaleEdge(BaseTransformationEdge):
         *,
         name: str | None = None,
         scale: ArrayLike,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         """
         Parameters
@@ -625,11 +797,12 @@ class ScaleEdge(BaseTransformationEdge):
         """
         expected_scale_shape = (input.num_axes,)
         if scale.shape != expected_scale_shape:
-            raise UnexpectedShapeError(array_name="scale", array_shape=scale.shape, expected_shape=expected_scale_shape)
+            raise ex.UnexpectedShapeError(array_name="scale", array_shape=scale.shape, expected_shape=expected_scale_shape)
         if input.num_axes != output.num_axes:
-            raise IncompatibleCoordSystemsError(
-                axes_error_message="input and output must have same number of dimensions"
+            raise ex.IncompatibleCoordSystemsError(
+                input=input, output=output, message="input and output must have same number of dimensions"
             )
+
         self.scale = scale
         super().__init__(input=input, output=output, name=name)
 
@@ -667,6 +840,20 @@ class ScaleEdge(BaseTransformationEdge):
             name=name,
         )
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.Scale:
+        return ozm06ct.Scale(
+            name=name,
+            input=input,
+            output=output,
+            scale=tuple(self.scale),
+        )
+
 
 class RotationEdge(BaseTransformationEdge):
     """The Rotation transformation from the NGFF specification."""
@@ -678,8 +865,8 @@ class RotationEdge(BaseTransformationEdge):
         *,
         name: str | None = None,
         linear_matrix: ArrayLike,
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         """
         Parameters
@@ -702,18 +889,19 @@ class RotationEdge(BaseTransformationEdge):
             if linear_matrix is not orthonormal
         """
         if input.num_axes != output.num_axes:
-            raise IncompatibleCoordSystemsError(
-                axes_error_message="input and output should have the same number of axes"
+            raise ex.IncompatibleCoordSystemsError(
+                input=input, output=output, message="input and output should have the same numbe rof axes"
             )
+
         expected_shape = (output.num_axes, input.num_axes)
         if linear_matrix.shape != expected_shape:
-            raise UnexpectedShapeError(
+            raise ex.UnexpectedShapeError(
                 array_name="linear_matrix", array_shape=linear_matrix.shape, expected_shape=expected_shape
             )
         if not np.allclose(linear_matrix.T @ linear_matrix, np.identity(input.num_axes)):
-            raise NotOrthonormalError(matrix=linear_matrix)
+            raise ex.NotOrthonormalError(matrix=linear_matrix)
         if not np.isclose(np.linalg.det(linear_matrix), 1.0):
-            raise DeterminantDifferentFromOne(matrix=linear_matrix)
+            raise ex.DeterminantDifferentFromOne(matrix=linear_matrix)
         linear_matrix.flags.writeable = False
         self.rotation = linear_matrix
         super().__init__(input=input, output=output, name=name)
@@ -751,6 +939,19 @@ class RotationEdge(BaseTransformationEdge):
             name=name,
         )
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.Rotation:
+        return ozm06ct.Rotation(
+            name=name,
+            input=input,
+            output=output,
+            rotation=tuple(tuple(row) for row in self.rotation),
+        )
 
 class SequenceEdge(BaseTransformationEdge):
     """The Sequence transformation from the NGFF specification."""
@@ -776,12 +977,14 @@ class SequenceEdge(BaseTransformationEdge):
             if any item in `transformations` is incompatible with its neighbors
         """
         if len(transformations) == 0:
-            raise EmptyTransformSequenceError()
+            raise ex.EmptyTransformSequenceError()
         previous_transf = transformations[0]
         for transf_idx, current_transf in enumerate(transformations[1:], start=1):
             if previous_transf.output != current_transf.input:
-                raise IncompatibleCoordSystemsError(
-                    axes_error_message=(
+                raise ex.IncompatibleCoordSystemsError(
+                    input=current_transf.input,
+                    output=previous_transf.output,
+                    message=(
                         f"Output of transformation #{transf_idx - 1} is different "
                         f"from input of transformation #{transf_idx}"
                     ),
@@ -835,6 +1038,24 @@ class SequenceEdge(BaseTransformationEdge):
         """
         return self.to_affine().transform_points(points)  # FIXME
 
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.Sequence:
+        # input and output are specified only on the outer Sequence
+        inner_transfs: list[ozm06ct.AnyTransform] = [
+            t.to_ngff_transform(name=None, input=None, output=None) for t in self.transformations
+        ]
+
+        return ozm06ct.Sequence(
+            name=name,
+            input=input,
+            output=output,
+            transformations=tuple(inner_transfs),
+        )
 
 class ByDimensionEdge(BaseTransformationEdge):
     """The ByDimension transformation from the NGFF specification."""
@@ -846,8 +1067,8 @@ class ByDimensionEdge(BaseTransformationEdge):
         *,
         name: str | None = None,
         transformations: Sequence[BaseTransformationEdge],
-        input: CoordSystem,
-        output: CoordSystem,
+        input: vert.CoordSystem,
+        output: vert.CoordSystem,
     ) -> None:
         """
         Parameters
@@ -877,16 +1098,16 @@ class ByDimensionEdge(BaseTransformationEdge):
         for t in transformations:
             for ax in t.input.axes:
                 if ax not in input.axes:
-                    raise MissingAxisError(axis_name=ax.name, cs_name=input.name)
+                    raise ex.MissingAxisError(axis=ax, cs=input)
             for ax in t.output.axes:
                 if ax not in output.axes:
-                    raise MissingAxisError(axis_name=ax.name, cs_name=output.name)
+                    raise ex.MissingAxisError(axis=ax, cs=output)
                 if ax.name in defined_output_axes:
-                    raise AxisRedefinitionError(axis_name=ax.name)
+                    raise ex.AxisRedefinitionError(axis=ax)
                 defined_output_axes.add(ax.name)
         for ax in output.axes:
             if ax.name not in defined_output_axes:
-                raise UnmappedAxisError(axis_name=ax.name, cs_name=output.name)
+                raise ex.UnmappedAxisError(axis=ax, cs=output)
 
         self.transformations = tuple(transformations)
         super().__init__(input=input, output=output, name=name)
@@ -954,216 +1175,124 @@ class ByDimensionEdge(BaseTransformationEdge):
             name=name,
         )
 
-
-class CsGen:
-    """A coordinate system generator
-
-    Use it to create coordinate systems on the fly while avoiding
-    repeating names
-    """
-
-    def __init__(self, base_name: str):
-        self._base_name = base_name
-        self._cs_count: int = 0
-        super().__init__()
-
-    def get_unique_name(self) -> str:
-        """
-        Generate a unique name for a coordinate system, based on self._base_name and self._cs_count.
-
-        Returns
-        -------
-        A unique name string.
-        """
-
-        unique_name = f"{self._base_name}{self._cs_count}"
-        self._cs_count += 1
-        return unique_name
-
-    def generate(self, *, num_axes: int) -> CoordSystem:
-        """
-        Generate a coordinate system with the specified number of axes.
-
-        Parameters
-        ----------
-        num_axes
-            The number of axes for the coordinate system.
-
-        Returns
-        -------
-        A CoordSystem with the specified number of axes.
-        """
-        return CoordSystem(
-            name=self.get_unique_name(),
-            axes=tuple(
-                Axis(
-                    name=f"axis_{ax_idx}",
-                    type=NgffAxisType.SPACE,  # FIXME
-                )
-                for ax_idx in range(num_axes)
-            ),
-            virtual=True,
-        )
-
-    def generate_with_axes(self, *, axes: tuple[Axis]) -> CoordSystem:
-        """
-        Generate a coordinate system with the specified axes.
-
-        Parameters
-        ----------
-        axes
-            The axes to use for the coordinate system.
-
-        Returns
-        -------
-        A CoordSystem with the specified axes.
-        """
-
-        return CoordSystem(
-            name=self.get_unique_name(),
-            axes=axes,
-            virtual=True,
-        )
-
-    def generate_like(self, other: CoordSystem) -> CoordSystem:
-        """
-        Generate a coordinate system similar to another coordinate system.
-
-        Parameters
-        ----------
-        other
-            The coordinate system to use as a template.
-
-        Returns
-        -------
-        A CoordSystem with the same axes as the template but a unique name.
-        """
-        return CoordSystem(
-            name=self.get_unique_name(),
-            axes=tuple(
-                Axis(
-                    name=axis.name,
-                    type=axis.type,
-                    unit=axis.unit,
-                    long_name=axis.long_name,
-                )
-                for axis in other.axes
-            ),
-            virtual=True,
-        )
+    def to_ngff_transform(
+        self,
+        *,
+        name: str | None,
+        input: ozm06ct.CoordinateSystemIdentifier | None,
+        output: ozm06ct.CoordinateSystemIdentifier | None,
+    ) -> ozm06ct.ByDimension:
+        raise NotImplementedError()
+        # by_dim_transfs: list[ozm06ct.ByDimension] = []
+        # for t in self.transformations:
+        #     input_axes = tuple(self.input.axes_names.index(ax_name) for ax_name in t.input.axes_names)
+        #     output_axes = tuple(self.output.axes_names.index(ax_name) for ax_name in t.output.axes_names)
+        #     by_dim_transfs.append(
+        #         ozm06ct.ByDimension(
+        #             # inputAxes=input_axes,
+        #             # outputAxes=output_axes,
+        #             transformations=t.to_ngff_transform(name=None, input=None, output=None),
+        #             input=None,
+        #             output=None,
+        #         )
+        #     )
+        # return ozm06ct.ByDimension(
+        #     name=name,
+        #     input=input,
+        #     output=output,
+        #     transformations=tuple(by_dim_transfs),
+        # )
 
 
 def parse_identity(
-    model: ozm06trans.Identity,
+    model: ozm06ct.Identity,
     *,
-    input: CoordSystem,
-    out: CoordSystem | CsGen,
+    input: vert.CoordSystem,
+    output: vert.CoordSystem | None,
 ) -> IdentityEdge:
     """Parse an `Identity` NGFF transformation model into an `IdentityEdge`."""
-    output = out.generate_like(input) if isinstance(out, CsGen) else out
-    return IdentityEdge(name=model.name, input=input, output=output)
+    if output is None:
+        output = vert.CoordSystem.create_dummy(axes=input.num_axes)
+    return IdentityEdge(input=input, output=output, name=model.name)
 
 
 def parse_translation(
-    model: ozm06trans.Translation,
+    model: ozm06ct.Translation,
     *,
-    input: CoordSystem,
-    out: CoordSystem | CsGen,
+    input: vert.CoordSystem,
+    output: vert.CoordSystem | None,
 ) -> TranslationEdge:
     """Parse a `Translation` NGFF transformation model into a `TranslationEdge`."""
-    output = out.generate_like(input) if isinstance(out, CsGen) else out
+    if output is None:
+        output = vert.CoordSystem.create_dummy(axes=input.num_axes)
     return TranslationEdge(
+        name=model.name,
         translation=np.asarray(model.translation, dtype=float),
         input=input,
         output=output,
-        name=model.name,
     )
 
 
 def parse_project_axis(
-    model: ozm06trans.ProjectAxis,
-    *,
-    input: CoordSystem,
-    output: CoordSystem | CsGen,
+    model: ozm06ct.ProjectAxis, *, input: vert.CoordSystem, output: vert.CoordSystem | None
 ) -> ProjectAxisEdge:
     """Parse a `ProjectAxis` NGFF transformation model into a `ProjectAxisEdge`."""
-    if isinstance(output, CsGen):
+    if output is None:
         num_dropped_inputs = len(model.droppedInputs or ())
         num_created_outputs = len(model.createdOutputs or ())
         num_output_axes = input.num_axes - num_dropped_inputs + num_created_outputs
-        output = output.generate(num_axes=num_output_axes)
+        output = vert.CoordSystem.create_dummy(axes=num_output_axes)
 
     return ProjectAxisEdge(
+        name=model.name,
         created_outputs={output.axes[i] for i in model.createdOutputs or ()},
         dropped_inputs={input.axes[i] for i in model.droppedInputs or ()},
         input=input,
         output=output,
-        name=model.name,
     )
 
 
 def parse_scale(
-    model: ozm06trans.Scale,
+    model: ozm06ct.Scale,
     *,
-    input: CoordSystem,
-    out: CoordSystem | CsGen,
+    input: vert.CoordSystem,
+    output: vert.CoordSystem | None,
 ) -> ScaleEdge:
     """Parse a `Scale` NGFF transformation model into a `ScaleEdge`."""
-    output = out.generate_like(input) if isinstance(out, CsGen) else out
     return ScaleEdge(
+        name=model.name,
         scale=np.asarray(model.scale, dtype=float),
         input=input,
-        output=output,
-        name=model.name,
+        output=output or vert.CoordSystem.create_dummy(axes=input.num_axes),
     )
 
 
-def parse_map_axis(
-    model: ozm06trans.MapAxis,
-    *,
-    input: CoordSystem,
-    out: CoordSystem | CsGen,
-) -> MapAxisEdge:
+def parse_map_axis(model: ozm06ct.MapAxis, *, input: vert.CoordSystem, output: vert.CoordSystem | None) -> MapAxisEdge:
     """Parse a `MapAxis` NGFF transformation model into a `MapAxisEdge`."""
-    if isinstance(out, CoordSystem):
-        output = out
-    else:
-        dummy_cs = out.generate(num_axes=len(model.mapAxis))
-        output = CoordSystem(
-            name=dummy_cs.name,
-            axes=tuple(input.axes[i] for i in model.mapAxis),
-            virtual=True,
-        )
+    if output is None:
+        output = vert.CoordSystem.create_dummy(axes=[input.axes[i] for i in model.mapAxis])
     input_to_output = {
         input.axes[inp_idx]: output_axis for inp_idx, output_axis in zip(model.mapAxis, output.axes, strict=True)
     }
-    return MapAxisEdge(input=input, output=output, name=model.name, input_to_output=input_to_output)
+    return MapAxisEdge(name=model.name, input=input, output=output, input_to_output=input_to_output)
 
 
-def parse_affine(
-    model: ozm06trans.Affine,
-    *,
-    input: CoordSystem,
-    output: CoordSystem | CsGen,
-) -> AffineEdge:
+def parse_affine(model: ozm06ct.Affine, *, input: vert.CoordSystem, output: vert.CoordSystem | None) -> AffineEdge:
     """Parse an `Affine` NGFF transformation model into an `AffineEdge`."""
     num_output_axes = len(model.affine_matrix)  # spec doesn't save last row
-    output = output.generate(num_axes=num_output_axes) if isinstance(output, CsGen) else output
+    if output is None:
+        output = vert.CoordSystem.create_dummy(axes=num_output_axes)
     affine_array = np.asarray(model.affine_matrix, dtype=float)
     return AffineEdge(
         name=model.name, linear=affine_array[:, :-1], translation=affine_array[:, -1], input=input, output=output
     )
 
 
-def parse_rotation(
-    model: ozm06trans.Rotation,
-    *,
-    input: CoordSystem,
-    out: CoordSystem | CsGen,
-) -> RotationEdge:
+def parse_rotation(model: ozm06ct.Rotation, *, input: vert.CoordSystem, output: vert.CoordSystem | None) -> RotationEdge:
     """Parse a `Rotation` NGFF transformation model into a `RotationEdge`."""
     num_output_axes = len(model.rotation_matrix)
-    output = out.generate(num_axes=num_output_axes) if isinstance(out, CsGen) else out
+    if output is None:
+        output = vert.CoordSystem.create_dummy(axes=num_output_axes)
     return RotationEdge(
         name=model.name,
         linear_matrix=np.asarray(model.rotation_matrix, dtype=float),
@@ -1173,25 +1302,23 @@ def parse_rotation(
 
 
 def parse_sequence(
-    model: ozm06trans.Sequence,
+    model: ozm06ct.Sequence,
     *,
-    input: CoordSystem,
-    output: CoordSystem | CsGen,
+    input: vert.CoordSystem,
+    output: vert.CoordSystem | None,
 ) -> SequenceEdge:
     """Parse a `Sequence` NGFF transformation model into a `SequenceEdge`."""
     parsed_inners: list[BaseTransformationEdge] = []
 
-    base_name = "intermediate" + ("" if not model.name else f"_for_{model.name}")
-    cs_gen: CsGen = output if isinstance(output, CsGen) else CsGen(base_name=base_name)
     parsed = parse_ngff_transf(
         input=input,
         model=model.transformations[0],
-        output=cs_gen if len(model.transformations) > 1 else output,
+        output=output if len(model.transformations) == 1 else None,
     )
     parsed_inners.append(parsed)
 
     for t in model.transformations[1:-1]:
-        parsed = parse_ngff_transf(input=parsed.output, output=cs_gen, model=t)
+        parsed = parse_ngff_transf(input=parsed.output, output=None, model=t)
         parsed_inners.append(parsed)
 
     if len(model.transformations) > 1:
@@ -1202,66 +1329,58 @@ def parse_sequence(
 
 
 def parse_by_dimension(
-    model: ozm06trans.ByDimension,
+    model: ozm06ct.ByDimension,
     *,
-    input: CoordSystem,
-    output: CoordSystem | CsGen,
+    input: vert.CoordSystem,
+    output: vert.CoordSystem | None,
 ) -> ByDimensionEdge:
     """Parse a `ByDimension` NGFF transformation model into a `ByDimensionEdge`."""
-    if not isinstance(output, CoordSystem):
+    if output is None:
         max_out_idx = max(ax_idx for t in model.transformations for ax_idx in t.outputAxes)
-        output = output.generate(num_axes=max_out_idx + 1)
+        output = vert.CoordSystem.create_dummy(axes=max_out_idx + 1)
 
     piecewise_transforms: list[BaseTransformationEdge] = []
     for t in model.transformations:
-        inp_axes = tuple(input.axes[i] for i in t.inputAxes)
-        partial_input = CoordSystem(
-            axes=inp_axes,
-            name=f"{input.name}_{','.join(ax.name for ax in inp_axes)}",
-            virtual=True,
-        )
+        inp_axes = [input.axes[i] for i in t.inputAxes]
+        partial_input = vert.CoordSystem.create_dummy(axes=inp_axes)
 
-        out_axes = tuple(output.axes[i] for i in t.outputAxes)
-        partial_out = CoordSystem(
-            axes=out_axes,
-            name=f"{output.name}_{','.join(ax.name for ax in inp_axes)}",
-            virtual=True,
-        )
+        out_axes = [output.axes[i] for i in t.outputAxes]
+        partial_out = vert.CoordSystem.create_dummy(axes=out_axes)
 
         parsed_t = parse_ngff_transf(model=t.transformation, input=partial_input, output=partial_out)
         piecewise_transforms.append(parsed_t)
 
     return ByDimensionEdge(
+        name=model.name,
         input=input,
         output=output,
-        name=model.name,
         transformations=piecewise_transforms,
     )
 
 
 def parse_ngff_transf(
-    input: CoordSystem,
-    model: ozm06trans.AnyTransform,
-    output: CoordSystem | CsGen,
+    input: vert.CoordSystem,
+    model: ozm06ct.AnyTransform,
+    output: vert.CoordSystem | None,
 ) -> BaseTransformationEdge:
-    """Parse an NGFF coordinate transformation model into a `BaseTransformationEdge`"""
-    if isinstance(model, ozm06trans.Identity):
-        return parse_identity(model, input=input, out=output)
-    elif isinstance(model, ozm06trans.Translation):
-        return parse_translation(model, input=input, out=output)
-    elif isinstance(model, ozm06trans.Scale):
-        return parse_scale(model, input=input, out=output)
-    elif isinstance(model, ozm06trans.MapAxis):
-        return parse_map_axis(model, input=input, out=output)
-    elif isinstance(model, ozm06trans.Affine):
+    """Parse an NGFF coordinate transformation model into a `BaseTransfEdge`"""
+    if isinstance(model, ozm06ct.Identity):
+        return parse_identity(model, input=input, output=output)
+    elif isinstance(model, ozm06ct.Translation):
+        return parse_translation(model, input=input, output=output)
+    elif isinstance(model, ozm06ct.Scale):
+        return parse_scale(model, input=input, output=output)
+    elif isinstance(model, ozm06ct.MapAxis):
+        return parse_map_axis(model, input=input, output=output)
+    elif isinstance(model, ozm06ct.Affine):
         return parse_affine(model, input=input, output=output)
-    elif isinstance(model, ozm06trans.Rotation):
-        return parse_rotation(model, input=input, out=output)
-    elif isinstance(model, ozm06trans.Sequence):
+    elif isinstance(model, ozm06ct.Rotation):
+        return parse_rotation(model, input=input, output=output)
+    elif isinstance(model, ozm06ct.Sequence):
         return parse_sequence(model, input=input, output=output)
-    elif isinstance(model, ozm06trans.ByDimension):
+    elif isinstance(model, ozm06ct.ByDimension):
         return parse_by_dimension(model, input=input, output=output)
-    elif isinstance(model, ozm06trans.ProjectAxis):
+    elif isinstance(model, ozm06ct.ProjectAxis):
         return parse_project_axis(model, input=input, output=output)
     else:
         raise NotImplementedError(f"Unsupported transformation: {model.type}")

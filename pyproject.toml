@@ -385,3 +385,22 @@ skip = [
 
 [tool.jupytext]
 formats = "ipynb,md"
+
+[tool.pyright]
+typeCheckingMode = "strict"
+reportImplicitStringConcatenation = "warning"
+reportUnnecessaryComparison = "error"
+reportUnnecessaryContains = "error"
+reportUninitializedInstanceVariable = "error"
+reportMissingTypeStubs = "warning"
+reportMissingSuperCall = "error"
+reportUnnecessaryTypeIgnoreComment = "warning"
+include = [
+  "src/spatialdata/transformations/_graph/exceptions.py",
+  "src/spatialdata/transformations/_graph/graph.py",
+  "src/spatialdata/transformations/_graph/vert.py",
+  "src/spatialdata/transformations/_graph/edges/exceptions.py",
+  "src/spatialdata/transformations/_graph/edges/ngff_aligned_edges.py",
+  "src/spatialdata/_core/transformation_manager/transformations_facade.py",
+  "tests/core/transformation_manager/test_bounding_box_query.py",
+]

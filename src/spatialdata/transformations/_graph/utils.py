@@ -12,34 +12,24 @@ if TYPE_CHECKING:
     from spatialdata.models import SpatialElement
     from spatialdata.transformations._graph.types import ValidAxis_t
 
-
-def get_intrinsic_coordinate_system_name(element_key: str) -> str:
-
-    return f"{element_key}_intrinsic"
-
-
-def get_instrinsic_coordinate_system(
-    element_to_be_added_to_graph: SpatialElement, coordinate_system_name: str
-) -> CoordSystem:
+def infer_instrinsic_coordinate_system_from_attrs(element: SpatialElement) -> CoordSystem:
     """
     Create a coordinate system object from a spatial element, which can be added to a graph.
 
     Parameters
     ----------
-    element_to_be_added_to_graph
+    element
         The spatial element for which to create a coordinate system.
-    coordinate_system_name
-        The name to use for the coordinate system.
 
     Returns
     -------
     A CoordSystem object representing the default coordinate system for the element.
     """
-    ngff_axes = []
-    for axis_name in get_axes_names(element_to_be_added_to_graph):
+    ngff_axes: list[Axis] = []
+    for axis_name in get_axes_names(element):
         ngff_axis = Axis.from_spatialdata_axis_name(axis_name)
         ngff_axes.append(ngff_axis)
-    return CoordSystem(name=coordinate_system_name, axes=tuple(ngff_axes), virtual=False)
+    return CoordSystem(axes=tuple(ngff_axes))
 
 
 def validate_axis_name(axis: ValidAxis_t) -> None:

@@ -205,20 +205,14 @@ def try_parse_ngff06_multiscale(multiscale: oz.OMEZarrMultiscale) -> tuple[DataT
 
     data_tree = xr.DataTree()
     for scale_idx, (ds_md, ds) in enumerate(zip(multiscale.metadata.datasets, multiscale.images, strict=True)):
-        transf = ds_md.coordinateTransformations[0]
-
         intrinsic_cs = name_to_cs[multiscale.metadata.intrinsic_coordinate_system.name]
-        assert transf.input is not None
-        assert transf.input.path is not None
 
         # This coord system doesn't exist explicitly in the NGFF file, nor will
         # it exist in our graph of transformations; It is only created here
         # for the sake of creating the transformations that will be expressed
         # in levels of a xr.DataTree
         pixel_cs = CoordSystem(
-            name=transf.input.path,
-            axes=tuple(Axis(name=ax.name, type=ax.type) for ax in intrinsic_cs.axes),
-            virtual=True,
+            axes=tuple(Axis(name=ax.name, type=ax.type, discrete=None) for ax in intrinsic_cs.axes),
         )
 
         pixel_cs_to_intrinsic_ngff = ozm06trans.Sequence(transformations=ds_md.coordinateTransformations)
