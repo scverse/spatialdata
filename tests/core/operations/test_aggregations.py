@@ -10,12 +10,12 @@ from geopandas import GeoDataFrame
 from numpy.random import default_rng
 from scipy.sparse import issparse
 
-from spatialdata import aggregate, to_polygons
+from spatialdata import aggregate, rasterize, to_polygons
 from spatialdata._core._deepcopy import deepcopy as _deepcopy
 from spatialdata._core.spatialdata import SpatialData
 from spatialdata._types import ArrayLike
 from spatialdata.models import Image2DModel, Labels2DModel, PointsModel, TableModel
-from spatialdata.transformations import Affine, Identity, set_transformation
+from spatialdata.transformations import Affine, Identity, Scale, set_transformation
 
 RNG = default_rng(42)
 
@@ -338,6 +338,28 @@ def test_aggregate_shapes_by_shapes(
             agg_func="sum",
             table_name="table",
         )
+
+
+def test_aggregate_image_by_labels_reports_mismatched_shapes() -> None:
+    image = Image2DModel.parse(np.ones((1, 10, 10)), transformations={"global": Scale([0.9, 0.9], ("y", "x"))})
+    zones = np.zeros((10, 10), dtype=int)
+    zones[2:4, 2:4] = 1
+    labels = Labels2DModel.parse(zones)
+
+    with pytest.raises(ValueError, match="image and labels must have the same spatial shape"):
+        aggregate(values=image, by=labels)
+
+    bounds = {
+        "axes": ("y", "x"),
+        "min_coordinate": [0.0, 0.0],
+        "max_coordinate": [10.0, 10.0],
+        "target_coordinate_system": "global",
+        "target_width": 10,
+    }
+    aligned_image = rasterize(image, **bounds)
+    aligned_labels = rasterize(labels, return_regions_as_labels=True, **bounds)
+    result = aggregate(values=aligned_image, by=aligned_labels, agg_func="sum")
+    np.testing.assert_array_equal(result.tables["table"].X.toarray(), [[4]])
 
 
 @pytest.mark.parametrize("image_schema", [Image2DModel])

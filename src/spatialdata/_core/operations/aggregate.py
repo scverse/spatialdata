@@ -77,7 +77,9 @@ def aggregate(
         Passed to :meth:`pandas.api.typing.DataFrameGroupBy.agg` or to :func:`xrspatial.zonal.stats`
         according to the type of `values`.
     target_coordinate_system
-        Coordinate system to transform to before aggregating.
+        Coordinate system to transform to before aggregating. For raster aggregation, the transformed image and
+        labels must share a pixel grid. If necessary, resample both with :func:`spatialdata.rasterize` using the
+        same bounds and resolution and `return_regions_as_labels=True` for labels.
     fractions
         Adjusts for partial areas overlap between regions in `values` and `by`.
         More precisely: in the case in which a region in `by` partially overlaps with a region in `values`, this setting
@@ -305,6 +307,13 @@ def _aggregate_image_by_labels(
         values_variable = next(iter(values_scale0.values()))
         assert isinstance(values_variable, DataArray)
         values = values_variable
+
+    if values.shape[1:] != by.shape:
+        raise ValueError(
+            "The image and labels must have the same spatial shape after transformation, "
+            f"but got {values.shape[1:]} and {by.shape}. "
+            "Rasterize both onto a common grid with `spatialdata.rasterize` before aggregating."
+        )
 
     agg_func = [agg_func] if isinstance(agg_func, str) else agg_func
     outs = []
