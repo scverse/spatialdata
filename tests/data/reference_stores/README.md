@@ -55,10 +55,10 @@ python tests/data/reference_stores/generate.py --relock              # also re-r
 ```
 
 The script reuses an existing `requirements.txt`, installs exactly that environment with the
-writer's Python version, writes the store with `write.py`, checks the recorded versions against the
+writer’s Python version, writes the store with `write.py`, checks the recorded versions against the
 specification, and zips the store. It stops if the versions differ.
 
-Each writer runs on the Python of its release date: Python 3.12 if the release's CI tested it,
+Each writer runs on the Python of its release date: Python 3.12 if the release’s CI tested it,
 otherwise the newest minor version it tested, at the last patch release published on or before the
 release. Old dependencies can break on later patch releases (dask 2024.2.1 and older fail to import
 on Python 3.12.3 and later). The versions are set in `generate.py` (`Writer.python`).
