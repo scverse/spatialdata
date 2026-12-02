@@ -39,14 +39,12 @@ from spatialdata.models import (
     Labels3DModel,
     PointsModel,
     ShapesModel,
-    TableModel,
-    get_model,
-    get_table_keys,
-)
-from spatialdata.models._utils import (
     SpatialElement,
+    TableModel,
     convert_region_column_to_categorical,
     get_axes_names,
+    get_model,
+    get_table_keys,
     set_channel_names,
 )
 

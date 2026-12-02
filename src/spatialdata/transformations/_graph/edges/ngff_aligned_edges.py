@@ -358,7 +358,8 @@ class AffineEdge(BaseTransformationEdge):
             if `points`'s shape is incompatible with this transformation's input shape
         """
         self._validate_transform_points_shapes(points)
-        return (points @ self.linear.T) + self.translation
+        # FIXME: self.linear is a labeled DataArray and we should therefore probably stop taking plain np.ndarrays
+        return (points @ self.linear.values.T) + self.translation.values
 
     def to_affine(self, name: str | None = None) -> AffineEdge:
         return AffineEdge(
@@ -1225,6 +1226,7 @@ def parse_translation(
     if output is None:
         output = vert.CoordSystem.create_dummy(axes=input.num_axes)
     return TranslationEdge(
+        name=model.name,
         translation=np.asarray(model.translation, dtype=float),
         input=input,
         output=output,
@@ -1242,6 +1244,7 @@ def parse_project_axis(
         output = vert.CoordSystem.create_dummy(axes=num_output_axes)
 
     return ProjectAxisEdge(
+        name=model.name,
         created_outputs={output.axes[i] for i in model.createdOutputs or ()},
         dropped_inputs={input.axes[i] for i in model.droppedInputs or ()},
         input=input,
@@ -1257,6 +1260,7 @@ def parse_scale(
 ) -> ScaleEdge:
     """Parse a `Scale` NGFF transformation model into a `ScaleEdge`."""
     return ScaleEdge(
+        name=model.name,
         scale=np.asarray(model.scale, dtype=float),
         input=input,
         output=output or vert.CoordSystem.create_dummy(axes=input.num_axes),
@@ -1270,7 +1274,7 @@ def parse_map_axis(model: ozm06ct.MapAxis, *, input: vert.CoordSystem, output: v
     input_to_output = {
         input.axes[inp_idx]: output_axis for inp_idx, output_axis in zip(model.mapAxis, output.axes, strict=True)
     }
-    return MapAxisEdge(input=input, output=output, input_to_output=input_to_output)
+    return MapAxisEdge(name=model.name, input=input, output=output, input_to_output=input_to_output)
 
 
 def parse_affine(model: ozm06ct.Affine, *, input: vert.CoordSystem, output: vert.CoordSystem | None) -> AffineEdge:
@@ -1279,7 +1283,9 @@ def parse_affine(model: ozm06ct.Affine, *, input: vert.CoordSystem, output: vert
     if output is None:
         output = vert.CoordSystem.create_dummy(axes=num_output_axes)
     affine_array = np.asarray(model.affine_matrix, dtype=float)
-    return AffineEdge(linear=affine_array[:, :-1], translation=affine_array[:, -1], input=input, output=output)
+    return AffineEdge(
+        name=model.name, linear=affine_array[:, :-1], translation=affine_array[:, -1], input=input, output=output
+    )
 
 
 def parse_rotation(model: ozm06ct.Rotation, *, input: vert.CoordSystem, output: vert.CoordSystem | None) -> RotationEdge:
@@ -1288,6 +1294,7 @@ def parse_rotation(model: ozm06ct.Rotation, *, input: vert.CoordSystem, output: 
     if output is None:
         output = vert.CoordSystem.create_dummy(axes=num_output_axes)
     return RotationEdge(
+        name=model.name,
         linear_matrix=np.asarray(model.rotation_matrix, dtype=float),
         input=input,
         output=output,
@@ -1318,7 +1325,7 @@ def parse_sequence(
         parsed = parse_ngff_transf(input=parsed.output, output=output, model=model.transformations[-1])
         parsed_inners.append(parsed)
 
-    return SequenceEdge(transformations=parsed_inners)
+    return SequenceEdge(name=model.name, transformations=parsed_inners)
 
 
 def parse_by_dimension(
@@ -1344,6 +1351,7 @@ def parse_by_dimension(
         piecewise_transforms.append(parsed_t)
 
     return ByDimensionEdge(
+        name=model.name,
         input=input,
         output=output,
         transformations=piecewise_transforms,
