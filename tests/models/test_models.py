@@ -68,6 +68,17 @@ from tests.conftest import (
 RNG = default_rng(seed=0)
 
 
+def test_shapes_model_warns_about_invalid_geometry() -> None:
+    polygon = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
+    with pytest.warns(UserWarning, match=r"invalid geometries, starting at index 'region'"):
+        ShapesModel.parse(GeoDataFrame(geometry=[polygon], index=["region"]))
+
+    data = ShapesModel.parse(GeoDataFrame(geometry=[Polygon([(0, 0), (2, 0), (0, 2)])]))
+    data.geometry = [polygon]
+    with pytest.warns(UserWarning, match="invalid geometries, starting at index 0"):
+        ShapesModel.validate(data)
+
+
 def test_validate_axis_name():
     for ax in ["c", "x", "y", "z"]:
         validate_axis_name(ax)

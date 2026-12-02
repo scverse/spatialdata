@@ -526,6 +526,15 @@ class ShapesModel:
                 f"Column `{cls.GEOMETRY_KEY}` can only contain `Point`, `Polygon` or `MultiPolygon` shapes,"
                 f"but it contains {type(geom_)}." + SUGGESTION
             )
+        invalid = ~data[cls.GEOMETRY_KEY].is_valid
+        if invalid.any():
+            first_invalid = data.index[invalid][0]
+            warnings.warn(
+                f"Found {invalid.sum()} invalid geometries, starting at index {first_invalid!r}. "
+                "Check the geometries with `GeoSeries.is_valid` and repair them with `GeoSeries.make_valid()`.",
+                UserWarning,
+                stacklevel=2,
+            )
         if isinstance(geom_, Point):
             if cls.RADIUS_KEY not in data.columns:
                 raise ValueError(f"Column `{cls.RADIUS_KEY}` not found." + SUGGESTION)
