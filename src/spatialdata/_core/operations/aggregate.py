@@ -22,7 +22,7 @@ from spatialdata._core.spatialdata import SpatialData
 from spatialdata._types import ArrayLike
 from spatialdata._utils import get_pyramid_levels
 from spatialdata.models import Image2DModel, Labels2DModel, PointsModel, ShapesModel, TableModel, get_model
-from spatialdata.transformations import BaseTransformation, Identity, get_transformation
+from spatialdata.transformations import BaseTransformation, Identity, Sequence, Translation, get_transformation
 
 __all__ = ["aggregate"]
 
@@ -77,9 +77,8 @@ def aggregate(
         Passed to :meth:`pandas.api.typing.DataFrameGroupBy.agg` or to :func:`xrspatial.zonal.stats`
         according to the type of `values`.
     target_coordinate_system
-        Coordinate system to transform to before aggregating. For raster aggregation, the transformed image and
-        labels must share a pixel grid. If necessary, resample both with :func:`spatialdata.rasterize` using the
-        same bounds and resolution and `return_regions_as_labels=True` for labels.
+        Coordinate system used to align elements before aggregating. For raster aggregation, image values are
+        sampled at label pixel centers by nearest neighbor. Pixels outside the image extent are excluded.
     fractions
         Adjusts for partial areas overlap between regions in `values` and `by`.
         More precisely: in the case in which a region in `by` partially overlaps with a region in `values`, this setting
@@ -156,7 +155,8 @@ def aggregate(
         values_,
         target_coordinate_system,  # type: ignore[assignment]
     )
-    if not (by_transform == values_transform and isinstance(values_transform, Identity)):
+    raster_pair = by_type is Labels2DModel and values_type is Image2DModel
+    if not raster_pair and not (by_transform == values_transform and isinstance(values_transform, Identity)):
         by_ = transform(by_, to_coordinate_system=target_coordinate_system)
         values_ = transform(values_, to_coordinate_system=target_coordinate_system)
 
@@ -198,12 +198,19 @@ def aggregate(
         if ONES_KEY is not None:
             del values_[ONES_KEY]
 
-    if by_type is Labels2DModel and values_type is Image2DModel:
+    if raster_pair:
         if fractions is True:
             raise NotImplementedError("fractions = True is not yet supported for raster aggregation")
         assert isinstance(values_, DataArray | DataTree)
         assert isinstance(by_, DataArray | DataTree)
-        adata = _aggregate_image_by_labels(values=values_, by=by_, agg_func=agg_func, **kwargs)
+        adata = _aggregate_image_by_labels(
+            values=values_,
+            by=by_,
+            agg_func=agg_func,
+            values_transform=values_transform,
+            by_transform=by_transform,
+            **kwargs,
+        )
 
     if adata is None:
         raise NotImplementedError(f"Cannot aggregate {values_type} by {by_type}")
@@ -269,6 +276,9 @@ def _aggregate_image_by_labels(
     values: DataArray | DataTree,
     by: DataArray | DataTree,
     agg_func: str | list[str] = "mean",
+    *,
+    values_transform: BaseTransformation,
+    by_transform: BaseTransformation,
     **kwargs: Any,
 ) -> ad.AnnData:
     """
@@ -283,6 +293,10 @@ def _aggregate_image_by_labels(
     agg_func
         Aggregation function to apply over point values, e.g. "mean", "sum", "count"
         from :func:`xrspatial.zonal.stats`.
+    values_transform
+        Transformation from the image coordinates to the shared coordinate system.
+    by_transform
+        Transformation from the label coordinates to the shared coordinate system.
     kwargs
         Additional keyword arguments to pass to :func:`xrspatial.zonal.stats`.
 
@@ -308,12 +322,8 @@ def _aggregate_image_by_labels(
         assert isinstance(values_variable, DataArray)
         values = values_variable
 
-    if values.shape[1:] != by.shape:
-        raise ValueError(
-            "The image and labels must have the same spatial shape after transformation, "
-            f"but got {values.shape[1:]} and {by.shape}. "
-            "Rasterize both onto a common grid with `spatialdata.rasterize` before aggregating."
-        )
+    if values_transform != by_transform or values.shape[1:] != by.shape:
+        values = _resample_image_to_labels(values, by, values_transform, by_transform)
 
     agg_func = [agg_func] if isinstance(agg_func, str) else agg_func
     outs = []
@@ -345,6 +355,38 @@ def _aggregate_image_by_labels(
         obs=pd.DataFrame(index=zones.astype(str)),
         var=pd.DataFrame(index=df.columns),
     )
+
+
+def _resample_image_to_labels(
+    values: DataArray,
+    labels: DataArray,
+    values_transform: BaseTransformation,
+    labels_transform: BaseTransformation,
+) -> DataArray:
+    from dask_image.ndinterp import affine_transform
+
+    axes = tuple(str(axis) for axis in values.dims)
+    spatial_axes = tuple(str(axis) for axis in labels.dims)
+    # SpatialData pixel centers are at indices + 0.5; scipy samples at integer indices.
+    pixel_center = Translation([0.5] * len(spatial_axes), axes=spatial_axes)
+    label_indices_to_image_indices = Sequence(
+        [pixel_center, labels_transform, values_transform.inverse(), pixel_center.inverse()]
+    )
+    dtype = np.result_type(values.dtype, np.float32)
+    image_data = values.data
+    labels_data = labels.data
+    assert isinstance(image_data, da.array.Array)
+    assert isinstance(labels_data, da.array.Array)
+    aligned = affine_transform(
+        image_data.astype(dtype, copy=False),
+        matrix=label_indices_to_image_indices.to_affine_matrix(input_axes=axes, output_axes=axes),
+        output_shape=(values.sizes["c"], *labels.shape),
+        output_chunks=(image_data.chunksize[0], *labels_data.chunksize),
+        order=0,
+        mode="grid-constant",
+        cval=np.nan,
+    )
+    return DataArray(aligned, dims=axes, coords={"c": values.coords["c"], **dict(labels.coords)})
 
 
 def _aggregate_shapes(
