@@ -20,7 +20,7 @@ updates:
         patterns:
           - "*"
   # docs/tutorials/notebooks -> scverse/spatialdata-tutorials
-  - package-ecosystem: gitsubmodule
+  - package-ecosystem: gitsubmodule # zizmor: ignore[dependabot-cooldown]
     directory: /
     schedule:
       interval: weekly
