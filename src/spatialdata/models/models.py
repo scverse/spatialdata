@@ -512,8 +512,13 @@ class ShapesModel:
         Returns
         -------
         None
+
+        Notes
+        -----
+        Invalid geometries emit a warning and remain in the input data for
+        inspection. Repair them before running spatial operations.
         """
-        SUGGESTION = " Please use ShapesModel.parse() to construct data that is guaranteed to be valid."
+        SUGGESTION = " Please use ShapesModel.parse() to construct data that conforms to the shapes schema."
         if cls.GEOMETRY_KEY not in data:
             raise KeyError(f"GeoDataFrame must have a column named `{cls.GEOMETRY_KEY}`." + SUGGESTION)
         if not isinstance(data[cls.GEOMETRY_KEY], GeoSeries):

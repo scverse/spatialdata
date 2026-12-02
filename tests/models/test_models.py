@@ -69,12 +69,14 @@ RNG = default_rng(seed=0)
 
 
 def test_shapes_model_warns_about_invalid_geometry() -> None:
-    polygon = Polygon([(0, 0), (2, 2), (2, 0), (0, 2)])
+    valid = Polygon([(0, 0), (2, 0), (0, 2)])
+    invalid = MultiPolygon([valid, valid])
     with pytest.warns(UserWarning, match=r"invalid geometries, starting at index 'region'"):
-        ShapesModel.parse(GeoDataFrame(geometry=[polygon], index=["region"]))
+        parsed = ShapesModel.parse(GeoDataFrame(geometry=[valid, invalid], index=["control", "region"]))
+    assert list(parsed.geometry.is_valid) == [True, False]
 
-    data = ShapesModel.parse(GeoDataFrame(geometry=[Polygon([(0, 0), (2, 0), (0, 2)])]))
-    data.geometry = [polygon]
+    data = ShapesModel.parse(GeoDataFrame(geometry=[valid]))
+    data.geometry = [invalid]
     with pytest.warns(UserWarning, match="invalid geometries, starting at index 0"):
         ShapesModel.validate(data)
 
@@ -782,7 +784,7 @@ def test_force2d():
     circles_3d = ShapesModel.parse(GeoDataFrame({"geometry": (Point(1, 1, 1), Point(2, 2)), "radius": [2, 2]}))
 
     polygon1 = Polygon([(0, 0, 0), (1, 0, 0), (1, 1, 0)])
-    polygon2 = Polygon([(0, 0), (1, 0), (1, 1)])
+    polygon2 = Polygon([(2, 0), (3, 0), (3, 1)])
 
     # let's create a shapes object (polygons) constructed from 3D polygons
     polygons_3d = ShapesModel.parse(GeoDataFrame({"geometry": [polygon1, polygon2]}))
@@ -800,7 +802,7 @@ def test_force2d():
             {
                 "geometry": [
                     Polygon([(0, 0), (1, 0), (1, 1)]),
-                    Polygon([(0, 0), (1, 0), (1, 1)]),
+                    polygon2,
                 ]
             }
         )
@@ -812,7 +814,7 @@ def test_force2d():
                     MultiPolygon(
                         [
                             Polygon([(0, 0), (1, 0), (1, 1)]),
-                            Polygon([(0, 0), (1, 0), (1, 1)]),
+                            polygon2,
                         ]
                     )
                 ]
