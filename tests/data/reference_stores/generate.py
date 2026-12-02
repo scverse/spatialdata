@@ -1,0 +1,315 @@
+"""Generate the reference stores: one per storage format version and writer release.
+
+Each storage format version is written by the first and the last spatialdata release that wrote it
+by default (for the current format, the latest stable release when the stores were generated).
+The reader on ``main`` can then be tested against bytes it did not write. Storage format versions
+are defined in the specification:
+https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions
+
+Usage, from the repository root (needs ``uv`` and access to PyPI)::
+
+    python tests/data/reference_stores/generate.py                       # all stores
+    python tests/data/reference_stores/generate.py --storage-format 0.4  # one storage format
+    python tests/data/reference_stores/generate.py --relock              # also re-resolve
+
+For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the script
+
+1. resolves the writer's environment into ``requirements.txt`` with ``uv pip compile --universal``,
+   using only packages uploaded up to a few days after the release (``--exclude-newer``). An
+   existing ``requirements.txt`` is reused unless ``--relock`` is passed;
+2. installs exactly that environment into a temporary virtual environment with the writer's Python
+   version (``Writer.python``), and runs ``write.py`` in it to write the object from ``build.py``;
+3. checks the container, element, Zarr and NGFF versions recorded in the store against the
+   specification (``STORAGE_FORMATS`` below), and stops if they differ;
+4. zips the store reproducibly to ``storage-format-<version>_spatialdata-<release>.zarr.zip``.
+
+This script uses only the standard library, so it runs with any Python >= 3.12.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import subprocess
+import sys
+import tempfile
+import zipfile
+from dataclasses import dataclass
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger("reference_stores")
+
+HERE = Path(__file__).resolve().parent
+SPEC_URL = "https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions"
+EXCLUDE_NEWER_DAYS = 3  # resolve dependencies as of this many days after the release's upload
+ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)  # earliest date zip supports; keeps archives reproducible
+ELEMENT_TYPES = ("images", "labels", "points", "shapes", "tables")
+
+
+@dataclass(frozen=True)
+class StorageFormat:
+    """The versions a store of one storage format records (``None``: must not be recorded).
+
+    This is the only copy of the specification's compatibility matrix in this repository: update
+    it when the specification changes.
+    """
+
+    version: str
+    zarr_format: int
+    container: str  # stores that don't record it are read as container 0.1
+    raster: str | None
+    ngff: str
+    shapes: str
+    points: str
+    tables: str
+
+
+STORAGE_FORMATS = {
+    sf.version: sf
+    for sf in (
+        StorageFormat("0.1", zarr_format=2, container="0.1", raster=None, ngff="0.4", shapes="0.1", points="0.1",
+                      tables="0.1"),
+        StorageFormat("0.2", zarr_format=2, container="0.1", raster="0.1", ngff="0.4", shapes="0.2", points="0.1",
+                      tables="0.1"),
+        StorageFormat("0.3", zarr_format=2, container="0.1", raster="0.2", ngff="0.4-dev-spatialdata", shapes="0.2",
+                      points="0.1", tables="0.1"),
+        StorageFormat("0.4", zarr_format=3, container="0.2", raster="0.3", ngff="0.5-dev-spatialdata", shapes="0.3",
+                      points="0.2", tables="0.2"),
+    )
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Writer:
+    """A spatialdata release that wrote a storage format by default."""
+
+    storage_format: StorageFormat
+    spatialdata: str
+    released: date  # upload date of the release on PyPI
+    # Python 3.12 if the release's CI tested it, else the newest minor version it tested; at the last
+    # patch release published on or before ``released``. Old dependencies can break on later patch
+    # releases (e.g. dask <= 2024.2.1 on Python 3.12.3 and later).
+    python: str
+    records_container: bool = True  # spatialdata records the container version from 0.3.0
+
+    @property
+    def name(self) -> str:
+        return f"storage-format-{self.storage_format.version}_spatialdata-{self.spatialdata}"
+
+    @property
+    def folder(self) -> Path:
+        return HERE / self.name
+
+    @property
+    def archive(self) -> Path:
+        return self.folder / f"{self.name}.zarr.zip"
+
+    @property
+    def exclude_newer(self) -> str:
+        return (self.released + timedelta(days=EXCLUDE_NEWER_DAYS)).isoformat()
+
+    @property
+    def requirements(self) -> list[str]:
+        """The requirements to resolve: the release, plus what a virtual environment of its Python had."""
+        requirements = [f"spatialdata=={self.spatialdata}"]
+        # Before Python 3.12, ``python -m venv`` and virtualenv installed setuptools into every
+        # environment, and some dependencies rely on it without declaring it (xarray-schema imports
+        # ``pkg_resources``). ``uv venv`` installs nothing, so add it to the lock, dated like the rest.
+        if tuple(int(part) for part in self.python.split(".")[:2]) < (3, 12):
+            requirements.append("setuptools")
+        return requirements
+
+
+_SF = STORAGE_FORMATS
+WRITERS = (
+    # 0.1.0 is the first release with the ``tables/<name>`` layout; earlier releases wrote ``table/table``.
+    Writer(_SF["0.1"], "0.1.0", date(2024, 3, 24), python="3.10.14", records_container=False),  # CI: 3.9, 3.10
+    Writer(_SF["0.1"], "0.2.1", date(2024, 7, 4), python="3.12.4", records_container=False),
+    Writer(_SF["0.2"], "0.2.2", date(2024, 8, 7), python="3.12.5", records_container=False),
+    Writer(_SF["0.2"], "0.3.0", date(2025, 1, 20), python="3.12.8"),
+    Writer(_SF["0.3"], "0.4.0", date(2025, 4, 21), python="3.12.10"),
+    Writer(_SF["0.3"], "0.5.0", date(2025, 8, 15), python="3.12.11"),
+    Writer(_SF["0.4"], "0.6.0", date(2025, 11, 3), python="3.12.12"),
+    Writer(_SF["0.4"], "0.9.0", date(2026, 11, 13), python="3.12.16"),  # latest stable release when generated
+)
+
+
+# --------------------------------------------------------------------------------------------
+# Checking a store against the specification, from the Zarr metadata files alone
+# --------------------------------------------------------------------------------------------
+
+
+def _attrs(group: Path) -> dict[str, Any]:
+    """Return a Zarr group's attributes from ``zarr.json`` (Zarr v3) or ``.zattrs`` (Zarr v2)."""
+    if (group / "zarr.json").is_file():
+        attributes: dict[str, Any] = json.loads((group / "zarr.json").read_text()).get("attributes", {})
+        return attributes
+    if (group / ".zattrs").is_file():
+        zattrs: dict[str, Any] = json.loads((group / ".zattrs").read_text())
+        return zattrs
+    return {}
+
+
+def _zarr_format(group: Path) -> int | None:
+    if (group / "zarr.json").is_file():
+        return 3
+    if (group / ".zgroup").is_file():
+        return 2
+    return None
+
+
+def _elements(store: Path, element_type: str) -> list[Path]:
+    type_group = store / element_type
+    if not type_group.is_dir():
+        return []
+    return sorted(p for p in type_group.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+def check_store(store: Path, writer: Writer) -> list[str]:
+    """Compare the versions recorded in ``store`` with the specification. Return the mismatches."""
+    sf = writer.storage_format
+    problems: list[str] = []
+
+    def expect(what: str, found: Any, expected: Any) -> None:
+        if found != expected:
+            problems.append(f"{what}: found {found!r}, expected {expected!r}")
+
+    expect("Zarr format", _zarr_format(store), sf.zarr_format)
+    container = _attrs(store).get("spatialdata_attrs", {}).get("version")
+    expect("container version", container, sf.container if writer.records_container else None)
+
+    for element_type in ELEMENT_TYPES:
+        elements = _elements(store, element_type)
+        if not elements:
+            problems.append(f"{element_type}: no elements found")
+        for element in elements:
+            where = f"{element_type}/{element.name}"
+            attrs = _attrs(element)
+            sd_version = attrs.get("spatialdata_attrs", {}).get("version")
+            if element_type in {"images", "labels"}:
+                expect(f"{where} raster version", sd_version, sf.raster)
+                if sf.zarr_format == 3:
+                    ngff = attrs.get("ome", {}).get("version")
+                else:
+                    ngff = (attrs.get("multiscales") or [{}])[0].get("version")
+                expect(f"{where} NGFF version", ngff, sf.ngff)
+            elif element_type in {"shapes", "points"}:
+                expect(f"{where} encoding-type", attrs.get("encoding-type"), f"ngff:{element_type}")
+                expect(f"{where} version", sd_version, sf.shapes if element_type == "shapes" else sf.points)
+            else:
+                expect(
+                    f"{where} spatialdata-encoding-type", attrs.get("spatialdata-encoding-type"), "ngff:regions_table"
+                )
+                expect(f"{where} version", attrs.get("version"), sf.tables)
+    return problems
+
+
+def zip_store(store: Path, destination: Path) -> int:
+    """Zip ``store`` reproducibly, with paths relative to the store root. Return the file count."""
+    files = sorted(p for p in store.rglob("*") if p.is_file())
+    with zipfile.ZipFile(destination, "w") as archive:
+        for path in files:
+            info = zipfile.ZipInfo(path.relative_to(store).as_posix(), date_time=ZIP_DATE_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, path.read_bytes(), compresslevel=9)
+    return len(files)
+
+
+# --------------------------------------------------------------------------------------------
+# Generating
+# --------------------------------------------------------------------------------------------
+
+
+def _run(command: list[str], cwd: Path | None = None, stdin: str | None = None) -> None:
+    logger.debug("running %s", " ".join(command))
+    subprocess.run(command, cwd=cwd, input=stdin, text=True, check=True)
+
+
+def lock(writer: Writer) -> None:
+    """Resolve the writer's environment for every platform into ``requirements.txt``."""
+    # Run inside the folder, so the command uv records in the file's header has no local paths.
+    _run(
+        [
+            "uv", "pip", "compile", "-",
+            "--universal",
+            "--python-version", writer.python,
+            "--exclude-newer", writer.exclude_newer,
+            "--no-config",
+            "--output-file", "requirements.txt",
+        ],
+        cwd=writer.folder,
+        stdin="".join(f"{requirement}\n" for requirement in writer.requirements),
+    )  # fmt: skip
+
+
+def write(writer: Writer, store: Path, work_dir: Path) -> None:
+    """Install exactly the locked environment and write the store in it."""
+    venv = work_dir / "venv"
+    python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    _run(["uv", "venv", "--no-config", "--python", writer.python, str(venv)])
+    # --exclude-newer also dates the build environments of source distributions (e.g. setuptools).
+    _run(
+        [
+            "uv", "pip", "sync",
+            "--no-config",
+            "--exclude-newer", writer.exclude_newer,
+            "--python", str(python),
+            str(writer.folder / "requirements.txt"),
+        ]
+    )  # fmt: skip
+    _run([str(python), "-I", str(HERE / "write.py"), str(store)])
+
+
+def generate(writer: Writer, relock: bool) -> None:
+    """Lock, write, check and zip the reference store of one writer."""
+    writer.folder.mkdir(exist_ok=True)
+    if relock or not (writer.folder / "requirements.txt").is_file():
+        logger.info("[%s] resolving the environment", writer.name)
+        lock(writer)
+    with tempfile.TemporaryDirectory() as tmp:
+        work_dir = Path(tmp)
+        store = work_dir / "store.zarr"
+        logger.info("[%s] writing the store", writer.name)
+        write(writer, store, work_dir)
+        problems = check_store(store, writer)
+        if problems:
+            details = "\n  ".join(problems)
+            raise SystemExit(f"[{writer.name}] the store does not match the specification ({SPEC_URL}):\n  {details}")
+        store_bytes = sum(p.stat().st_size for p in store.rglob("*") if p.is_file())
+        n_files = zip_store(store, writer.archive)
+    logger.info(
+        "[%s] %s: %d files, %.1f KiB unzipped, %.1f KiB zipped",
+        writer.name,
+        writer.archive.name,
+        n_files,
+        store_bytes / 1024,
+        writer.archive.stat().st_size / 1024,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Generate the reference stores selected on the command line (default: all)."""
+    parser = argparse.ArgumentParser(description="Generate the reference stores of each storage format version.")
+    parser.add_argument(
+        "--storage-format",
+        action="append",
+        choices=sorted(STORAGE_FORMATS),
+        help="storage format version to generate (repeatable; default: all)",
+    )
+    parser.add_argument("--relock", action="store_true", help="re-resolve requirements.txt even if it already exists")
+    parser.add_argument("-v", "--verbose", action="store_true", help="also log the commands that are run")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(message)s")
+
+    selected = set(args.storage_format or STORAGE_FORMATS)
+    for writer in WRITERS:
+        if writer.storage_format.version in selected:
+            generate(writer, relock=args.relock)
+
+
+if __name__ == "__main__":
+    main()
