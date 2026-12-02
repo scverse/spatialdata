@@ -766,6 +766,14 @@ def test_model_polygon_z():
         _ = ShapesModel.parse(gpd.GeoDataFrame(geometry=[polygon]))
 
 
+def test_shapes_parse_rejects_points_mixed_with_polygons():
+    gdf = GeoDataFrame(
+        {"geometry": [Polygon([(0, 0), (1, 0), (0, 1)]), Point(1, 1)], "radius": [1, 1]},
+    )
+    with pytest.raises(ValueError, match="The geometry column of a Shapes element"):
+        ShapesModel.parse(gdf)
+
+
 def test_force2d():
     # let's create a shapes object (circles) constructed from 3D points (let's mix 2D and 3D)
     circles_3d = ShapesModel.parse(GeoDataFrame({"geometry": (Point(1, 1, 1), Point(2, 2)), "radius": [2, 2]}))
