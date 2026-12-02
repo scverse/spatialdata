@@ -12,6 +12,7 @@ from scipy.sparse import issparse
 
 from spatialdata import aggregate, to_polygons
 from spatialdata._core._deepcopy import deepcopy as _deepcopy
+from spatialdata._core.operations.aggregate import _aggregate_image_by_labels
 from spatialdata._core.spatialdata import SpatialData
 from spatialdata._types import ArrayLike
 from spatialdata.models import Image2DModel, Labels2DModel, PointsModel, TableModel
@@ -404,6 +405,15 @@ def test_aggregate_image_by_labels_sum_mean_matches_zone_stats() -> None:
     np.testing.assert_array_equal(result.obs_names, reference.obs_names)
     np.testing.assert_array_equal(result.var_names, reference.var_names)
     np.testing.assert_allclose(result.X.toarray(), reference.X.toarray(), equal_nan=True)
+
+
+def test_aggregate_integer_image_by_background_only_labels() -> None:
+    image = Image2DModel.parse(np.arange(9, dtype=np.int16).reshape(1, 3, 3))
+    labels = Labels2DModel.parse(np.zeros((3, 3), dtype=np.uint8))
+
+    result = _aggregate_image_by_labels(image, labels, agg_func=["sum", "mean"])
+    assert result.shape == (0, 2)
+    np.testing.assert_array_equal(result.var_names, ["channel_0_sum", "channel_0_mean"])
 
 
 @pytest.mark.parametrize("values", ["blobs_image", "blobs_points", "blobs_circles", "blobs_polygons"])

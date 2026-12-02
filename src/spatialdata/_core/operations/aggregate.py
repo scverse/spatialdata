@@ -334,11 +334,11 @@ def _aggregate_image_by_labels(
         assert isinstance(values_variable, DataArray)
         values = values_variable
 
-    agg_func = [agg_func] if isinstance(agg_func, str) else agg_func
+    agg_func = [agg_func] if isinstance(agg_func, str) else list(agg_func)
     if (
         not kwargs
         and agg_func
-        and set(agg_func) <= {"sum", "mean"}
+        and all(stat == "sum" or stat == "mean" for stat in agg_func)
         and by.size
         and values.shape[0]
         and values.dims[1:] == by.dims
