@@ -55,8 +55,8 @@ class TestAffineEdge:
         ]
         # fmt: on
         edge = AffineEdge.from_affine_matrix(name=None, affine_matrix=affine_matrix, input=xy_cs, output=xy_cs)
-        np.testing.assert_equal(edge.linear, linear)
-        np.testing.assert_equal(edge.translation, translation)
+        np.testing.assert_array_equal(edge.linear, linear)
+        np.testing.assert_array_equal(edge.translation, translation)
         np.testing.assert_allclose(edge.transform_points(POINTS_2D), np.array([[3.0, 11.0], [7.0, 17.0]]))
 
     def test_transform_points_scale_and_translate(self, xy_cs):
@@ -390,7 +390,7 @@ class TestByDimensionEdge:
             ByDimensionEdge(transformations=[sub], input=xy_cs, output=xy_cs)
             raise AssertionError(f"Expected {UnmappedAxisError.__name__} to be raised")
         except UnmappedAxisError as e:
-            assert e.axis_name == axis_y_space_with_unit.name
+            assert e.axis.name == axis_y_space_with_unit.name
 
     def test_transform_points_applies_each_transformation_per_axis(self, x_cs, y_cs, xy_cs):
         scale_x = ScaleEdge(scale=np.array([2.0]), input=x_cs, output=x_cs)
