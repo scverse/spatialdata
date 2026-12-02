@@ -6,7 +6,6 @@ import pandas as pd
 
 from spatialdata.literals import X, Y, Z
 from spatialdata.models import get_axes_names
-from spatialdata.models.types import ElementKey
 from spatialdata.transformations._graph.vert import Axis, CoordSystem
 
 if TYPE_CHECKING:
@@ -19,7 +18,7 @@ def infer_instrinsic_coordinate_system_from_attrs(element: SpatialElement) -> Co
 
     Parameters
     ----------
-    element_to_be_added_to_graph
+    element
         The spatial element for which to create a coordinate system.
 
     Returns
