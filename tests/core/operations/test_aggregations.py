@@ -387,6 +387,25 @@ def test_aggregate_image_by_labels_multiscale(
     np.testing.assert_allclose(x, x_single)
 
 
+def test_aggregate_image_by_labels_sum_mean_matches_zone_stats() -> None:
+    label_ids = np.array([[0, 9, 9], [0, 2**31 + 7, 9], [4, 4, 4]], dtype=np.uint32)
+    pixels = np.array([[[-3, 1, 3], [4, 8, np.inf], [np.nan, -np.inf, np.nan]]])
+    image = Image2DModel.parse(pixels, chunks=(1, 2, 3))
+    labels = Labels2DModel.parse(label_ids, chunks=(3, 2))
+
+    result = aggregate(values=image, by=labels, agg_func=["sum", "mean"]).tables["table"]
+    reference = aggregate(
+        values=image,
+        by=labels,
+        agg_func=["sum", "mean"],
+        zone_ids=np.unique(label_ids).tolist(),
+    ).tables["table"]
+
+    np.testing.assert_array_equal(result.obs_names, reference.obs_names)
+    np.testing.assert_array_equal(result.var_names, reference.var_names)
+    np.testing.assert_allclose(result.X.toarray(), reference.X.toarray(), equal_nan=True)
+
+
 @pytest.mark.parametrize("values", ["blobs_image", "blobs_points", "blobs_circles", "blobs_polygons"])
 @pytest.mark.parametrize("by", ["blobs_labels", "blobs_circles", "blobs_polygons"])
 def test_aggregate_requiring_alignment(sdata_blobs: SpatialData, values, by) -> None:
