@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
-from spatialdata.literals import TRANSFORM_KEY
+from spatialdata.literals import NgffAxisType
 from spatialdata.transformations._graph import (
+    AffineEdge,
+    Axis,
     BaseTransformationEdge,
-    CannotRemoveCoordinateSystemError,
-    CoordinateSystemAlreadyExistsError,
     CoordinateSystemNotFoundError,
-    ElementAlreadyExistsError,
-    ElementNotRegisteredToAnyCoordinateSystemError,
-    InvalidPathError,
+    CoordSystem,
+    ScaleEdge,
     SequenceEdge,
     TransformationGraph,
     TransformationNotFoundError,
@@ -19,298 +19,231 @@ from spatialdata.transformations._graph import (
     TransformationPathAmbiguousMultipleEdgeExpectedError,
     TransformationPathAmbiguousNoEdgeExpectedError,
     TransformationPathNotFoundError,
-    TransformationPathNotSimple,
+    TranslationEdge,
+)
+from spatialdata.transformations._graph.exceptions import CoordinateSystemHasTransformationsError
+from spatialdata.transformations._graph.graph import CsVert, Edge, EdgeAttrs, EdgeKey, UserCreated
+
+CS_XY = CoordSystem(
+    axes=(
+        Axis(name="x", type=NgffAxisType.SPACE, unit="micrometer", discrete=None),
+        Axis(name="y", type=NgffAxisType.SPACE, unit="micrometer", discrete=None),
+    ),
 )
 
 
-def test_initialization():
-    """Test that TransformationManager initializes correctly."""
-
-    tm = TransformationGraph()
-    assert len(tm._graph.nodes()) == 0
-    assert len(tm._graph.edges()) == 0
-    assert tm._element_to_cs_mapping == {}
-
-
-def test_add_coordinate_system(one_point_graph):
+def test_add_coordinate_system():
     """Test adding a coordinate system."""
-
     tm = TransformationGraph()
-    [cs1] = one_point_graph
 
-    tm.add_coordinate_system(cs1)
-    assert cs1 in tm._graph.nodes()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    assert v1 in tm.verts().collect(list)
+    assert v1.coord_system == CS_XY
+    assert v1.name == "cs1"
 
 
-def test_add_coordinate_system_duplicate(one_point_graph):
-    """Test adding an already existing coordinate system"""
+def test_add_coordinate_system_duplicate():
+    """Test adding a user-created coordinate system with an already existing name"""
     tm = TransformationGraph()
-    [cs1] = one_point_graph
 
-    tm.add_coordinate_system(cs1)
-    with pytest.raises(CoordinateSystemAlreadyExistsError, match=f"Coordinate system '{cs1.name}' already exists"):
-        tm.add_coordinate_system(cs1)
+    tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    with pytest.raises(ValueError, match="There is another node with the same name"):
+        tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
 
 
-def test_remove_coordinate_system(one_point_graph):
+def test_remove_coordinate_system():
     """Test removing a coordinate system."""
     tm = TransformationGraph()
-    [cs1] = one_point_graph
 
-    tm.add_coordinate_system(cs1)
-    tm.remove_coordinate_system(cs1)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    tm.remove_vert(v1)
 
-    assert cs1 not in tm._graph.nodes()
+    assert v1 not in tm.verts().collect(list)
 
 
-def test_remove_coordinate_system_nonexistent(one_point_graph):
+def test_remove_coordinate_system_nonexistent():
     """Test that removing a non-existent coordinate system raises CoordinateSystemNotFoundError."""
     tm = TransformationGraph()
-    [cs1] = one_point_graph
 
     # Add the coordinate system first
-    tm.add_coordinate_system(cs1)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
 
     # Remove it
-    tm.remove_coordinate_system(cs1)
+    tm.remove_vert(v1)
 
     # Try to remove it again - should raise CoordinateSystemNotFoundError
     with pytest.raises(CoordinateSystemNotFoundError):
-        tm.remove_coordinate_system(cs1)
+        tm.remove_vert(v1)
 
 
-def test_remove_coordinate_system_with_associated_transformations(fully_connected_two_point_graph):
+def test_coordinate_system_with_associated_transformations():
     """
-    Test that removing a coordinate system with associated transformations raises CannotRemoveCoordinateSystemError.
+    Test that asserting that a coordinate system with associated transformations has no transformations raises
+    CoordinateSystemHasTransformationsError.
     """
     tm = TransformationGraph()
-    [cs1, cs2], [transformation] = fully_connected_two_point_graph
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    tm.add_edge(v1, v2, TranslationEdge(translation=np.array([-1.0, -2.0]), input=CS_XY, output=CS_XY), name=None)
 
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    with pytest.raises(CoordinateSystemHasTransformationsError, match="has transformations"):
+        tm.assert_coordinate_system_has_no_transformations(v1)
 
-    tm.add_transformation_edge(transformation)
-
-    # Should raise CannotRemoveCoordinateSystem when trying to remove a coordinate system with transformations
-    with pytest.raises(CannotRemoveCoordinateSystemError, match="Cannot remove coordinate system"):
-        tm.remove_coordinate_system(cs1)
-
-    # Should raise CannotRemoveCoordinateSystem when trying to remove a coordinate system with transformations
-    with pytest.raises(CannotRemoveCoordinateSystemError, match="Cannot remove coordinate system"):
-        tm.remove_coordinate_system(cs2)
+    with pytest.raises(CoordinateSystemHasTransformationsError, match="has transformations"):
+        tm.assert_coordinate_system_has_no_transformations(v2)
 
 
-def test_remove_coordinate_system_with_belonging_elements(one_point_graph):
-    """Test that removing a coordinate system with element associations raises CannotRemoveCoordinateSystemError."""
-    tm = TransformationGraph()
-    [cs1] = one_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_element("image1", cs1)
-
-    with pytest.raises(CannotRemoveCoordinateSystemError, match="Cannot remove coordinate system"):
-        tm.remove_coordinate_system(cs1)
-
-
-def test_list_coordinate_systems(fully_connected_two_point_graph):
+def test_list_coordinate_systems():
     """Test listing all coordinate systems."""
     tm = TransformationGraph()
-    [cs1, cs2], _ = fully_connected_two_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
 
-    systems = tm.verts()
+    systems = tm.verts().collect(list)
     assert len(systems) == 2
-    assert cs1 in systems
-    assert cs2 in systems
+    assert v1 in systems
+    assert v2 in systems
 
 
-def test_add_element(one_point_graph):
-    """Test adding an element with an existing coordinate system."""
-    tm = TransformationGraph()
-    [cs1] = one_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_element("image1", cs1)
-
-    mapping = tm._element_to_cs_mapping
-    assert "image1" in mapping
-    assert mapping["image1"] == cs1
-
-
-def test_add_element_duplicate(one_point_graph):
-    """Test that adding a duplicate element raises ElementAlreadyExistsError."""
-    tm = TransformationGraph()
-    [cs1] = one_point_graph
-    tm.add_coordinate_system(cs1)
-    element_name = "image1"
-    tm.add_element(element_name, cs1)
-
-    # Try to add the same element again - should raise ElementAlreadyExistsError
-    with pytest.raises(
-        ElementAlreadyExistsError, match=f"Element '{element_name}' already exists in the transformation manager"
-    ):
-        tm.add_element(element_name, cs1)
-
-
-def test_unset_element(one_point_graph):
-    """Test unsetting an element."""
-    tm = TransformationGraph()
-    [cs1] = one_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_element("image1", cs1)
-    tm._unset_element("image1")
-
-    assert "image1" not in tm._element_to_cs_mapping
-
-
-def test_unset_element_nonexistent(one_point_graph):
-    """Test that unsetting a non-existent element raises ElementNotFoundError."""
-    tm = TransformationGraph()
-    [cs1] = one_point_graph
-    tm.add_coordinate_system(cs1)
-    element_name = "image1"
-
-    # Try to unset non-existent element
-    with pytest.raises(ElementNotRegisteredToAnyCoordinateSystemError):
-        tm._unset_element(element_name)
-
-
-def test_add_transformation(fully_connected_two_point_graph):
+def test_add_transformation():
     """Test adding a transformation between coordinate systems."""
-
     tm = TransformationGraph()
-    [cs1, cs2], [transform_edge] = fully_connected_two_point_graph
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    transform_edge = TranslationEdge(translation=np.array([-1.0, -2.0]), input=CS_XY, output=CS_XY)
 
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    edge_key = tm.add_edge(v1, v2, transform_edge, name=None)
 
-    edge_key = tm.add_transformation_edge(transform_edge)
-
-    assert tm._graph.has_edge(cs1, cs2)
-    assert tm._graph[cs1][cs2][edge_key][TRANSFORM_KEY] is transform_edge
+    [edge] = tm.edges(fro=v1, to=v2).collect(list)
+    assert edge.key == edge_key
+    assert edge.attrs["transform"] is transform_edge
 
 
-def test_add_transformation_existing_edge(fully_connected_two_point_graph):
+def test_add_transformation_existing_edge():
     """Test adding a transformation between coordinate systems that already have an edge."""
     tm = TransformationGraph()
-    [cs1, cs2], [transform_edge] = fully_connected_two_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    transform_edge = TranslationEdge(translation=np.array([-1.0, -2.0]), input=CS_XY, output=CS_XY)
 
-    tm.add_transformation_edge(transform_edge)
-    assert tm._graph.has_edge(cs1, cs2)
+    tm.add_edge(v1, v2, transform_edge, name=None)
+    assert len(tm.edges(fro=v1, to=v2).collect(list)) == 1
 
     # Add same transformation again between the same coordinate systems
-    tm.add_transformation_edge(transform_edge)
+    tm.add_edge(v1, v2, transform_edge, name=None)
 
-    assert tm._graph.has_edge(cs1, cs2)
-    assert len(tm._graph[cs1][cs2]) == 2
+    assert len(tm.edges(fro=v1, to=v2).collect(list)) == 2
 
 
-def test_add_transformation_nonexistent_cs(fully_connected_two_point_graph):
+def test_add_transformation_nonexistent_cs():
     """Test that adding a transformation with non-existent coordinate systems raises CoordinateSystemNotFoundError."""
     tm = TransformationGraph()
-    [cs1, cs2], [transform_edge] = fully_connected_two_point_graph
+    transform_edge = TranslationEdge(translation=np.array([-1.0, -2.0]), input=CS_XY, output=CS_XY)
+
+    # verts that were never added to `tm`
+    v1 = CsVert(CS_XY, UserCreated("cs1"))
+    v2 = CsVert(CS_XY, UserCreated("cs2"))
 
     expected_msg = "Coordinate system .* not found in the transformation manager."
     with pytest.raises(CoordinateSystemNotFoundError, match=expected_msg):
-        tm.add_transformation_edge(transform_edge)
+        tm.add_edge(v1, v2, transform_edge, name=None)
 
     # Add one coordinate system
-    tm.add_coordinate_system(cs1)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
 
     with pytest.raises(CoordinateSystemNotFoundError, match=expected_msg):
-        tm.add_transformation_edge(transform_edge)
+        tm.add_edge(v1, v2, transform_edge, name=None)
 
 
-def test_get_direct_transformations(fully_connected_two_point_graph):
+def test_get_direct_transformations():
     """Test getting an existing transformation."""
     tm = TransformationGraph()
-    [cs1, cs2], [transform_edge] = fully_connected_two_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    transform_edge = TranslationEdge(translation=np.array([-1.0, -2.0]), input=CS_XY, output=CS_XY)
 
-    tm.add_transformation_edge(transform_edge)
+    tm.add_edge(v1, v2, transform_edge, name=None)
 
-    retrieved = tm.get_direct_transformations(cs1, cs2)
+    retrieved = tm.edges(fro=v1, to=v2).collect(list)
     assert len(retrieved) == 1
-    assert next(iter(retrieved.values())) is transform_edge
+    assert retrieved[0].attrs["transform"] is transform_edge
 
 
-def test_get_direct_transformations_nonexistent(fully_connected_two_point_graph):
+def test_get_direct_transformations_nonexistent():
     """Test getting a non-existent transformation."""
     tm = TransformationGraph()
-    [cs1, cs2], _ = fully_connected_two_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
 
-    retrieved = tm.get_direct_transformations(cs1, cs2)
-    assert retrieved == {}
+    retrieved = tm.edges(fro=v1, to=v2).collect(list)
+    assert retrieved == []
 
 
-def test_remove_all_transformations_between_coordinate_systems(fully_connected_two_point_graph, mocker):
+def test_remove_all_transformations_between_coordinate_systems():
     """Test removing all transformations  between coordinate systems."""
-
     tm = TransformationGraph()
-    [cs1, cs2], [transform_edge] = fully_connected_two_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
 
-    tm.add_transformation_edge(transform_edge)
+    tm.add_edge(v1, v2, TranslationEdge(translation=np.array([-1.0, -2.0]), input=CS_XY, output=CS_XY), name=None)
+    assert tm.edges_between(v1, v2).any()
 
-    spy = mocker.spy(tm._graph, "remove_edge")
-    tm.remove_all_transformations_between_coordinate_systems(cs1, cs2)
-    assert spy.call_count == 1
-    assert not tm._graph.has_edge(cs1, cs2)
+    tm.remove_all_transformations_between_coordinate_systems(v1, v2)
+    assert not tm.edges_between(v1, v2).any()
 
 
-def test_remove_all_transformation_nonexistent(fully_connected_two_point_graph, mocker):
-    """Test that removing non-existent transformations between coordinate systems raises TransformationNotFoundError."""
-
+def test_remove_all_transformation_nonexistent():
+    """Test that removing non-existent transformations between coordinate systems removes nothing."""
     tm = TransformationGraph()
-    [cs1, cs2], _ = fully_connected_two_point_graph
-    tm._graph.add_node(cs1)
-    tm._graph.add_node(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
 
-    spy = mocker.spy(tm._graph, "remove_edge")
-    tm.remove_all_transformations_between_coordinate_systems(cs1, cs2)
-    assert spy.call_count == 0
+    tm.remove_all_transformations_between_coordinate_systems(v1, v2)
+    assert not tm.edges_between(v1, v2).any()
+    assert tm.verts().collect(list) == [v1, v2]
 
 
-def test_remove_specific_transformation_between_coordinate_systems(five_point_graph):
+def test_remove_specific_transformation_between_coordinate_systems():
     """Test removing specific transformation between coordinate systems."""
-
     tm = TransformationGraph()
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
 
-    coord_systems, transform_edges = five_point_graph
-    [_cs1, _cs2, cs3, _cs4, cs5] = coord_systems
-    [_transform1, _transform2, _transform3, _transform4, _transform5, transform6, transform7] = transform_edges
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs5)
+    edge_key6 = tm.add_edge(v3, v5, ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY), name=None)
+    edge_key7 = tm.add_edge(
+        v3,
+        v5,
+        AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY),
+        name=None,
+    )
 
-    tm.add_transformation_edge(transform6)
-    edge_key7 = tm.add_transformation_edge(transform7)
+    edge7 = next(tm.edges(fro=v3, to=v5).filter(lambda e, _: e.key == edge_key7))
+    tm.remove_transformation(edge7)
 
-    tm.remove_specific_transformation(edge_key7, transform7)
-    assert not tm._graph.has_edge(cs3, cs5, key=edge_key7)
+    remaining_keys = [e.key for e in tm.edges(fro=v3, to=v5)]
+    assert remaining_keys == [edge_key6]
 
 
-def test_remove_specific_transformation_between_coordinate_systems_non_existent(five_point_graph):
+def test_remove_specific_transformation_between_coordinate_systems_non_existent():
     """
     Test that removing non-existent specific transformation between coordinate systems raises
     TransformationNotFoundError.
     """
-
     tm = TransformationGraph()
-    coord_systems, transform_edges = five_point_graph
-    [_cs1, _cs2, cs3, _cs4, cs5] = coord_systems
-    [_transform1, _transform2, _transform3, _transform4, _transform5, transform6, transform7] = transform_edges
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs5)
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
 
-    with pytest.raises(
-        TransformationNotFoundError, match=f"Transformation from '{cs3.name}' to '{cs5.name}' not found"
-    ):
-        tm.remove_specific_transformation("irrelevant", transform7)
+    edge = Edge(
+        origin=v3,
+        target=v5,
+        attrs=EdgeAttrs(
+            name=None,
+            transform=AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY),
+        ),
+        key=EdgeKey.create(),
+    )
+    with pytest.raises(TransformationNotFoundError, match="Transformation from 'cs3' to 'cs5' not found"):
+        tm.remove_transformation(edge)
 
 
 def assert_sequences_equivalent(
@@ -323,345 +256,271 @@ def assert_sequences_equivalent(
     assert set(map(tuple, expected_transform_lists)) == set(map(tuple, transformation_sequences_found))
 
 
-def test_get_all_shortest_transformation_sequences_direct(four_point_graph):
+def test_get_all_shortest_transformation_sequences_direct():
     """Test getting all shortest transformation sequences for a direct transformation path."""
     tm = TransformationGraph()
-    [cs1, cs2, cs3, cs4], [transform1, transform2, _transform3, transform4] = four_point_graph
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs3 = TranslationEdge(translation=np.array([4.0, 6.0]), input=CS_XY, output=CS_XY)
 
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
+    tm.add_edge(v1, v3, cs1_to_cs3, name=None)
 
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform2)
-    tm.add_transformation_edge(transform4)
-
-    sequences = tm.get_all_shortest_transformation_sequences(cs1, cs3)
-    assert_sequences_equivalent(sequences, [[transform4]])
+    sequences = tm.get_all_shortest_transformation_sequences(v1, v3)
+    assert_sequences_equivalent(sequences, [[cs1_to_cs3]])
 
 
-def test_get_all_shortest_transformation_sequences_indirect_one_path(four_point_graph):
+def test_get_all_shortest_transformation_sequences_indirect_one_path():
     """Test getting all shortest transformation sequences for one indirect transformation path."""
     tm = TransformationGraph()
-    [cs1, cs2, cs3, _cs4], [transform1, transform2, _transform3, _transform4] = four_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
 
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform2)
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
 
-    sequences = tm.get_all_shortest_transformation_sequences(cs1, cs3)
-    assert_sequences_equivalent(sequences, [[transform1, transform2]])
+    sequences = tm.get_all_shortest_transformation_sequences(v1, v3)
+    assert_sequences_equivalent(sequences, [[cs1_to_cs2, cs2_to_cs3]])
 
 
-def test_get_all_shortest_transformation_sequences_indirect_two_paths(five_point_graph):
+def test_get_all_shortest_transformation_sequences_indirect_two_paths():
     """Test getting all shortest transformation sequences for two indirect transformation paths."""
     tm = TransformationGraph()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs4 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs4_to_cs3 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
 
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, _cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, _transform5, _transform6, _transform7] = transform_edges
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
+    tm.add_edge(v1, v4, cs1_to_cs4, name=None)
+    tm.add_edge(v4, v3, cs4_to_cs3, name=None)
 
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-    tm.add_transformation_edge(transform2)
-
-    sequences = tm.get_all_shortest_transformation_sequences(cs1, cs3)
-    assert_sequences_equivalent(sequences, [[transform4, transform2], [transform1, transform3]])
+    sequences = tm.get_all_shortest_transformation_sequences(v1, v3)
+    assert_sequences_equivalent(sequences, [[cs1_to_cs4, cs4_to_cs3], [cs1_to_cs2, cs2_to_cs3]])
 
 
-def test_get_all_shortest_transformation_sequences_no_path(four_point_graph):
+def test_get_all_shortest_transformation_sequences_no_path():
     """Test that getting all shortest transformation sequences with no path raises TransformationPathNotFoundError."""
     tm = TransformationGraph()
-    [cs1, cs2, cs3, cs4], [transform1, transform2, _transform3, _transform4] = four_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
 
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform2)
+    tm.add_edge(v1, v2, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v2, v3, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
 
-    expected_error_msg = f"No transformation path found from {cs1.name} to {cs4.name}"
-    with pytest.raises(TransformationPathNotFoundError, match=expected_error_msg):
-        tm.get_all_shortest_transformation_sequences(cs1, cs4)
+    with pytest.raises(TransformationPathNotFoundError, match="No transformation path found from cs1 to cs4"):
+        tm.get_all_shortest_transformation_sequences(v1, v4)
 
 
-def test_get_all_shortest_transformation_sequences_multiple_paths_multiple_edges_success(five_point_graph):
+def test_get_all_shortest_transformation_sequences_multiple_paths_multiple_edges_success():
     """Test getting all shortest transformation sequences, with multiple path and multiple edges between nodes."""
     tm = TransformationGraph()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs4 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs4_to_cs3 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs3_to_cs5_scale = ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY)
+    cs3_to_cs5_affine = AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY)
 
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, _transform5, transform6, transform7] = transform_edges
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
+    tm.add_edge(v1, v4, cs1_to_cs4, name=None)
+    tm.add_edge(v4, v3, cs4_to_cs3, name=None)
+    scale_key = tm.add_edge(v3, v5, cs3_to_cs5_scale, name=None)
+    tm.add_edge(v3, v5, cs3_to_cs5_affine, name=None)
 
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-    tm.add_coordinate_system(cs5)
-
-    tm.add_transformation_edge(transform1)  # cs1 -> cs2
-    tm.add_transformation_edge(transform3)  # cs2 -> cs3
-    tm.add_transformation_edge(transform4)  # cs1 -> cs4
-    tm.add_transformation_edge(transform2)  # cs4 -> cs3
-    # tm.add_transformation(cs1, cs3, transform3)
-    key6 = tm.add_transformation_edge(transform6)  # cs3 -> cs5
-    tm.add_transformation_edge(transform7)  # cs3 -> cs5
-
-    expected_intermediate_edges = [key6]
-
-    sequences = tm.get_all_shortest_transformation_sequences(
-        cs1, cs5, expected_intermediate_edge_keys=expected_intermediate_edges
-    )
-    assert_sequences_equivalent(sequences, [[transform1, transform3, transform6], [transform4, transform2, transform6]])
-
-
-def test_get_all_shortest_transformation_sequences_multiple_paths_multiple_edges_failure(five_point_graph):
-    """Test getting all shortest transformation sequences, with multiple path and multiple edges between nodes."""
-    tm = TransformationGraph()
-
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, _transform5, transform6, transform7] = transform_edges
-
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-    tm.add_coordinate_system(cs5)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-    tm.add_transformation_edge(transform2)
-    # tm.add_transformation(cs1, cs3, transform3)
-    tm.add_transformation_edge(transform6)
-    tm.add_transformation_edge(transform7)
-
-    expected_msg = f"Transformation Path ambiguous from {cs1.name} to {cs5.name}."
-    with pytest.raises(TransformationPathAmbiguousError, match=expected_msg):
-        tm.get_all_shortest_transformation_sequences(cs1, cs5)
-
-
-def test_get_all_transformation_sequences(four_point_graph):
-    """Test getting all transformation sequences."""
-    tm = TransformationGraph()
-    [cs1, cs2, cs3, cs4], [transform1, transform2, transform3, transform4] = four_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform2)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-
-    sequences = tm.get_all_transformation_sequences(cs1, cs4)
-    assert_sequences_equivalent(sequences, [[transform1, transform2, transform3], [transform4, transform3]])
-
-
-def test_get_all_transformation_sequences_multiple_paths(five_point_graph):
-    """Test getting all transformation sequences, with multiple path and multiple edges between nodes."""
-    tm = TransformationGraph()
-
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, transform5, _transform6, _transform7] = transform_edges
-
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-    tm.add_coordinate_system(cs5)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-    tm.add_transformation_edge(transform2)
-    tm.add_transformation_edge(transform5)
-
-    sequences = tm.get_all_transformation_sequences(cs1, cs3)
-    assert_sequences_equivalent(sequences, [[transform1, transform3], [transform4, transform2], [transform5]])
-
-
-def test_get_all_transformation_sequences_multiple_paths_multiple_edges_success(five_point_graph):
-    """Test getting all transformation sequences, with multiple paths and multiple edges between nodes."""
-    tm = TransformationGraph()
-
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, transform5, transform6, transform7] = transform_edges
-
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-    tm.add_coordinate_system(cs5)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-    tm.add_transformation_edge(transform2)
-    tm.add_transformation_edge(transform5)
-    key6 = tm.add_transformation_edge(transform6)
-    tm.add_transformation_edge(transform7)
-
-    expected_intermediate_edges = [key6]
-    sequences = tm.get_all_transformation_sequences(
-        cs1, cs5, expected_intermediate_edge_keys=expected_intermediate_edges
-    )
+    sequences = tm.get_all_shortest_transformation_sequences(v1, v5, expected_intermediate_edge_keys=[scale_key])
     assert_sequences_equivalent(
         sequences,
-        [[transform1, transform3, transform6], [transform4, transform2, transform6], [transform5, transform6]],
+        [[cs1_to_cs2, cs2_to_cs3, cs3_to_cs5_scale], [cs1_to_cs4, cs4_to_cs3, cs3_to_cs5_scale]],
     )
 
 
-def test_get_all_transformation_sequences_multiple_paths_multiple_edges_no_edge_expected(five_point_graph):
-    """Test getting all transformation sequences with multiple paths and multiple edges, no edge expected."""
+def test_get_all_shortest_transformation_sequences_multiple_paths_multiple_edges_failure():
+    """Test getting all shortest transformation sequences, with multiple path and multiple edges between nodes."""
     tm = TransformationGraph()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
 
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, transform5, transform6, transform7] = transform_edges
+    tm.add_edge(v1, v2, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v2, v3, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v1, v4, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v4, v3, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v3, v5, ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(
+        v3,
+        v5,
+        AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY),
+        name=None,
+    )
 
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-    tm.add_coordinate_system(cs5)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-    tm.add_transformation_edge(transform2)
-    tm.add_transformation_edge(transform5)
-    tm.add_transformation_edge(transform6)
-    tm.add_transformation_edge(transform7)
-
-    expected_msg = f"Transformation Path ambiguous from {cs3.name} to {cs5.name}."
-    with pytest.raises(TransformationPathAmbiguousNoEdgeExpectedError, match=expected_msg):
-        tm.get_all_transformation_sequences(cs1, cs5)
+    with pytest.raises(TransformationPathAmbiguousError, match="Transformation Path ambiguous from cs1 to cs5."):
+        tm.get_all_shortest_transformation_sequences(v1, v5)
 
 
-def test_get_all_transformation_sequences_multiple_paths_multiple_edges_multiple_expected(five_point_graph):
-    """Test getting all transformation sequences with multiple paths and multiple edges, multiple edges expected."""
-    tm = TransformationGraph()
-
-    coord_systems, transform_edges = five_point_graph
-    [cs1, cs2, cs3, cs4, cs5] = coord_systems
-    [transform1, transform2, transform3, transform4, transform5, transform6, transform7] = transform_edges
-
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
-    tm.add_coordinate_system(cs5)
-
-    tm.add_transformation_edge(transform1)
-    tm.add_transformation_edge(transform3)
-    tm.add_transformation_edge(transform4)
-    tm.add_transformation_edge(transform2)
-    tm.add_transformation_edge(transform5)
-    key6 = tm.add_transformation_edge(transform6)
-    key7 = tm.add_transformation_edge(transform7)
-
-    expected_intermediate_edges = [key6, key7]
-
-    expected_msg = f"Transformation Path ambiguous from {cs3.name} to {cs5.name}."
-    with pytest.raises(TransformationPathAmbiguousMultipleEdgeExpectedError, match=expected_msg):
-        tm.get_all_transformation_sequences(cs1, cs5, expected_intermediate_edge_keys=expected_intermediate_edges)
-
-
-def test_get_transformation_sequences_from_simple_paths_after_disambiguation_with_non_simple_paths(
-    fully_connected_two_point_graph,
-):
-    """Test _get_transformation_sequences_from_simple_paths_after_disambiguation with non-simple paths."""
-    tm = TransformationGraph()
-    [cs1, cs2], _ = fully_connected_two_point_graph
-
-    tm.add_coordinate_system(cs1)
-
-    paths = [[cs1, cs2, cs1, cs2]]
-
-    with pytest.raises(TransformationPathNotSimple):
-        tm._get_transformation_sequences_from_simple_paths_after_disambiguation(paths, ())
-
-
-def test_get_transformation_sequences_from_simple_paths_after_disambiguation_with_single_node_path(
-    fully_connected_two_point_graph,
-):
-    """Test _get_transformation_sequences_from_simple_paths_after_disambiguation with a path with only one node."""
-    tm = TransformationGraph()
-    [cs1, cs2], [transformation] = fully_connected_two_point_graph
-
-    tm.add_coordinate_system(cs1)
-
-    paths = [[cs1]]
-    with pytest.raises(InvalidPathError):
-        tm._get_transformation_sequences_from_simple_paths_after_disambiguation(paths, ())
-
-
-def test_get_all_transformation_sequences_no_path(four_point_graph):
+def test_get_all_transformation_sequences():
     """Test getting all transformation sequences."""
     tm = TransformationGraph()
-    [cs1, cs2, cs3, cs4], [transform1, transform2, transform3, transform4] = four_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
-    tm.add_coordinate_system(cs3)
-    tm.add_coordinate_system(cs4)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs3_to_cs4 = ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY)
+    cs1_to_cs3 = TranslationEdge(translation=np.array([4.0, 6.0]), input=CS_XY, output=CS_XY)
 
-    expected_error_msg = f"No transformation path found from {cs1.name} to {cs4.name}"
-    with pytest.raises(TransformationPathNotFoundError, match=expected_error_msg):
-        tm.get_all_shortest_transformation_sequences(cs1, cs4)
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
+    tm.add_edge(v3, v4, cs3_to_cs4, name=None)
+    tm.add_edge(v1, v3, cs1_to_cs3, name=None)
+
+    sequences = tm.get_all_transformation_sequences(v1, v4)
+    assert_sequences_equivalent(sequences, [[cs1_to_cs2, cs2_to_cs3, cs3_to_cs4], [cs1_to_cs3, cs3_to_cs4]])
 
 
-def test_get_element_coordinate_system_success(one_point_graph):
-    """Test successfully getting an element's coordinate system."""
+def test_get_all_transformation_sequences_multiple_paths():
+    """Test getting all transformation sequences, with multiple path and multiple edges between nodes."""
     tm = TransformationGraph()
-    [cs1] = one_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_element("image1", cs1)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs4 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs4_to_cs3 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs3 = TranslationEdge(translation=np.array([4.0, 6.0]), input=CS_XY, output=CS_XY)
 
-    # This should successfully return the coordinate system
-    result = tm.get_element_coordinate_system("image1")
-    assert result == cs1
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
+    tm.add_edge(v1, v4, cs1_to_cs4, name=None)
+    tm.add_edge(v4, v3, cs4_to_cs3, name=None)
+    tm.add_edge(v1, v3, cs1_to_cs3, name=None)
+
+    sequences = tm.get_all_transformation_sequences(v1, v3)
+    assert_sequences_equivalent(sequences, [[cs1_to_cs2, cs2_to_cs3], [cs1_to_cs4, cs4_to_cs3], [cs1_to_cs3]])
 
 
-def test_repr_method_comprehensive(fully_connected_two_point_graph):
-    """Test TransformationManager.__repr__ method comprehensively."""
-
-    # Test empty TransformationManager
-    tm_empty = TransformationGraph()
-    repr_empty = repr(tm_empty)
-    assert "TransformationManager" in repr_empty
-    assert "coordinate_systems=[]" in repr_empty
-    assert "coordinate_transforms=[]" in repr_empty
-    assert "elements=[]" in repr_empty
-
-    # Test TransformationManager with data
+def test_get_all_transformation_sequences_multiple_paths_multiple_edges_success():
+    """Test getting all transformation sequences, with multiple paths and multiple edges between nodes."""
     tm = TransformationGraph()
-    [cs1, cs2], [transform_edge] = fully_connected_two_point_graph
-    tm.add_coordinate_system(cs1)
-    tm.add_coordinate_system(cs2)
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
+    cs1_to_cs2 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs2_to_cs3 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs4 = TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY)
+    cs4_to_cs3 = TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY)
+    cs1_to_cs3 = TranslationEdge(translation=np.array([4.0, 6.0]), input=CS_XY, output=CS_XY)
+    cs3_to_cs5_scale = ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY)
+    cs3_to_cs5_affine = AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY)
 
-    tm.add_transformation_edge(transform_edge)
-    tm.add_element("image1", cs1)
-    tm.add_element("image2", cs2)
+    tm.add_edge(v1, v2, cs1_to_cs2, name=None)
+    tm.add_edge(v2, v3, cs2_to_cs3, name=None)
+    tm.add_edge(v1, v4, cs1_to_cs4, name=None)
+    tm.add_edge(v4, v3, cs4_to_cs3, name=None)
+    tm.add_edge(v1, v3, cs1_to_cs3, name=None)
+    scale_key = tm.add_edge(v3, v5, cs3_to_cs5_scale, name=None)
+    tm.add_edge(v3, v5, cs3_to_cs5_affine, name=None)
 
-    repr_str = repr(tm)
-    assert "TransformationManager" in repr_str
-    assert "cs1" in repr_str
-    assert "cs2" in repr_str
-    assert repr_str.find(repr(transform_edge))
-    assert "image1" in repr_str
-    assert "image2" in repr_str
+    sequences = tm.get_all_transformation_sequences(v1, v5, expected_intermediate_edge_keys=[scale_key])
+    assert_sequences_equivalent(
+        sequences,
+        [
+            [cs1_to_cs2, cs2_to_cs3, cs3_to_cs5_scale],
+            [cs1_to_cs4, cs4_to_cs3, cs3_to_cs5_scale],
+            [cs1_to_cs3, cs3_to_cs5_scale],
+        ],
+    )
+
+
+def test_get_all_transformation_sequences_multiple_paths_multiple_edges_no_edge_expected():
+    """Test getting all transformation sequences with multiple paths and multiple edges, no edge expected."""
+    tm = TransformationGraph()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
+
+    tm.add_edge(v1, v2, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v2, v3, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v1, v4, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v4, v3, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v1, v3, TranslationEdge(translation=np.array([4.0, 6.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v3, v5, ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(
+        v3,
+        v5,
+        AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY),
+        name=None,
+    )
+
+    expected_msg = "Transformation Path ambiguous from cs3 to cs5."
+    with pytest.raises(TransformationPathAmbiguousNoEdgeExpectedError, match=expected_msg):
+        tm.get_all_transformation_sequences(v1, v5)
+
+
+def test_get_all_transformation_sequences_multiple_paths_multiple_edges_multiple_expected():
+    """Test getting all transformation sequences with multiple paths and multiple edges, multiple edges expected."""
+    tm = TransformationGraph()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    v2 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    v3 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+    v5 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs5"))
+
+    tm.add_edge(v1, v2, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v2, v3, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v1, v4, TranslationEdge(translation=np.array([3.0, 4.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v4, v3, TranslationEdge(translation=np.array([1.0, 2.0]), input=CS_XY, output=CS_XY), name=None)
+    tm.add_edge(v1, v3, TranslationEdge(translation=np.array([4.0, 6.0]), input=CS_XY, output=CS_XY), name=None)
+    scale_key = tm.add_edge(v3, v5, ScaleEdge(scale=np.array([2, 2]), input=CS_XY, output=CS_XY), name=None)
+    affine_key = tm.add_edge(
+        v3,
+        v5,
+        AffineEdge(linear=np.identity(2), translation=np.array([0, 0]), input=CS_XY, output=CS_XY),
+        name=None,
+    )
+
+    expected_msg = "Transformation Path ambiguous from cs3 to cs5."
+    with pytest.raises(TransformationPathAmbiguousMultipleEdgeExpectedError, match=expected_msg):
+        tm.get_all_transformation_sequences(v1, v5, expected_intermediate_edge_keys=[scale_key, affine_key])
+
+
+def test_get_all_transformation_sequences_no_path():
+    """Test getting all transformation sequences."""
+    tm = TransformationGraph()
+    v1 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs1"))
+    tm.add_vert(cs=CS_XY, provenance=UserCreated("cs2"))
+    tm.add_vert(cs=CS_XY, provenance=UserCreated("cs3"))
+    v4 = tm.add_vert(cs=CS_XY, provenance=UserCreated("cs4"))
+
+    with pytest.raises(TransformationPathNotFoundError, match="No transformation path found from cs1 to cs4"):
+        tm.get_all_shortest_transformation_sequences(v1, v4)

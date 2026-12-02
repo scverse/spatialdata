@@ -123,7 +123,6 @@ class BaseTransformation(ABC):
     def to_ngff_transformation_edge_creating_output_cs(
         self,
         input_coordinate_system: CoordSystem,
-        output_coordinate_system_name: str,
         transformation_edge_name: str | None = None,
     ) -> BaseTransformationEdge:
         """
@@ -133,10 +132,6 @@ class BaseTransformation(ABC):
         ----------
         input_coordinate_system
             The input coordinate system.
-        output_coordinate_system_name
-            The name for the output coordinate system.
-        output_coordinate_system_virtual
-            Whether the output coordinate system is virtual
         transformation_edge_name
             Optional name for the transformation edge.
 
@@ -147,7 +142,6 @@ class BaseTransformation(ABC):
 
         output_coordinate_system = self._get_ngff_output_coordinate_system(
             input_coordinate_system=input_coordinate_system,
-            output_coordinate_system_name=output_coordinate_system_name,
         )
 
         return self._define_ngff_transformation_edge_given_valid_output_cs(
@@ -169,8 +163,6 @@ class BaseTransformation(ABC):
     def _get_ngff_output_coordinate_system(
         self,
         input_coordinate_system: CoordSystem,
-        output_coordinate_system_name: str,
-        output_coordinate_system_virtual: bool = False,
     ) -> CoordSystem:
         """
         Get the NGFF output coordinate system for a transformation.
@@ -179,8 +171,6 @@ class BaseTransformation(ABC):
         ----------
         input_coordinate_system
             The input coordinate system.
-        output_coordinate_system_name
-            The name for the output coordinate system.
 
         Returns
         -------
@@ -190,9 +180,7 @@ class BaseTransformation(ABC):
         output_axes_names = self._get_resulting_output_axes(input_coordinate_system.axes_names)
 
         output_axes = tuple(Axis.from_spatialdata_axis_name(name) for name in output_axes_names)
-        return CoordSystem(
-            name=output_coordinate_system_name, axes=output_axes, virtual=output_coordinate_system_virtual
-        )
+        return CoordSystem(axes=output_axes)
 
     def _get_default_coordinate_system(
         self,
@@ -1218,6 +1206,29 @@ class Sequence(BaseTransformation):
             transformations=converted_transformations,
         )
         return ngff_transformation
+
+    @override
+    def _define_ngff_transformation_edge_given_valid_output_cs(
+        self,
+        input_coordinate_system: CoordSystem,
+        output_coordinate_system: CoordSystem,
+        transformation_edge_name: str | None = None,
+    ) -> BaseTransformationEdge:
+
+        individual_edges: list[BaseTransformationEdge] = []
+        current_input_cs = input_coordinate_system
+        for t in self.transformations[:-1]:
+            current_edge = t.to_ngff_transformation_edge_creating_output_cs(input_coordinate_system=current_input_cs)
+            individual_edges.append(current_edge)
+            current_input_cs = current_edge.output
+
+        last_edge = self.transformations[-1]._define_ngff_transformation_edge_given_valid_output_cs(
+            input_coordinate_system=current_input_cs,
+            output_coordinate_system=output_coordinate_system,
+        )
+        individual_edges.append(last_edge)
+
+        return SequenceEdge(name=transformation_edge_name, transformations=individual_edges)
 
     def __eq__(self, other: Any) -> bool:
         if not isinstance(other, Sequence):
