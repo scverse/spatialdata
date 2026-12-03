@@ -15,7 +15,7 @@ from spatialdata._core._deepcopy import deepcopy as _deepcopy
 from spatialdata._core.spatialdata import SpatialData
 from spatialdata._types import ArrayLike
 from spatialdata.models import Image2DModel, Labels2DModel, PointsModel, TableModel
-from spatialdata.transformations import Affine, Identity, set_transformation
+from spatialdata.transformations import Affine, BaseTransformation, Identity, Scale, Translation, set_transformation
 
 RNG = default_rng(42)
 
@@ -338,6 +338,33 @@ def test_aggregate_shapes_by_shapes(
             agg_func="sum",
             table_name="table",
         )
+
+
+@pytest.mark.parametrize(
+    ("image_size", "transformation", "expected"),
+    [
+        (10, Scale([0.9, 0.9], ("y", "x")), (110, 4)),
+        (20, Identity(), (110, 4)),
+        (10, Identity(), (110, 4)),
+        (10, Translation([1], ("x",)), (106, 4)),
+        (10, Translation([3], ("x",)), (50, 2)),
+    ],
+)
+@pytest.mark.parametrize("multiscale", [False, True])
+def test_aggregate_image_by_labels_regrids_image(
+    image_size: int, transformation: BaseTransformation, expected: tuple[int, int], *, multiscale: bool
+) -> None:
+    ramp = 10 * np.arange(image_size)[:, None] + np.arange(image_size)
+    scales = [2] if multiscale else None
+    image = Image2DModel.parse(
+        ramp[None], transformations={"global": transformation}, scale_factors=scales, chunks=(1, 5, 5)
+    )
+    zones = np.zeros((10, 10), dtype=int)
+    zones[2:4, 2:4] = 1
+    labels = Labels2DModel.parse(zones, scale_factors=scales, chunks=(5, 5))
+
+    result = aggregate(values=image, by=labels, agg_func=["sum", "count"])
+    np.testing.assert_array_equal(result.tables["table"].X.toarray(), [expected])
 
 
 @pytest.mark.parametrize("image_schema", [Image2DModel])
