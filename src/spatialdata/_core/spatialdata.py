@@ -2009,7 +2009,12 @@ class SpatialData:
 
     @property
     def images(self) -> Images:
-        """Return images as a Dict of name to image data."""
+        """A mapping from element names to image data.
+
+        Each image is an xarray DataArray for a single resolution or an
+        xarray DataTree for multiple resolutions. Pixel arrays can be
+        backed by Dask for lazy computation.
+        """
         return self._images
 
     @images.setter
