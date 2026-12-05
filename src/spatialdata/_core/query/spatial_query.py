@@ -509,8 +509,8 @@ def bounding_box_query(
         If `True`, the table is filtered to only contain rows that are annotating regions
         contained within the bounding box.
     return_request_only
-        If `True`, the function returns the bounding box coordinates in the target coordinate system.
-        Only valid with `DataArray` and `DataTree` elements.
+        If `True`, return the selection slices in the image's intrinsic coordinates, without
+        cropping the image. Only valid with `DataArray` and `DataTree` elements.
 
     Returns
     -------
@@ -521,6 +521,12 @@ def bounding_box_query(
     -----
     If the object has `points` element, depending on the number of points, it MAY suffer from performance issues. Please
     consider filtering the object before calling this function by calling the `subset()` method of `SpatialData`.
+
+    For images, the box is defined in the target coordinate system. The query maps its
+    corners back to the image's intrinsic coordinates and returns the smallest axis-aligned
+    crop that encloses those corners, limited to available pixels. A box drawn on a rotated
+    image can therefore include pixels outside the original box. The query does not resample
+    the image onto a grid aligned with the target coordinate system.
 
     Shapes are not cut to the bounding box: a shape that intersects it is returned whole. For a `MultiPolygon` this
     includes components that lie entirely outside the bounding box. To cut the shapes to the bounding box, use
