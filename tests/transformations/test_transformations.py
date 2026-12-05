@@ -435,11 +435,10 @@ def test_sequence():
         input_axes=("x", "y"),
         output_axes=("x", "y", "z"),
     )
-    # the function _get_current_output_axes() doesn't get called for the last transformation in a sequence,
-    # that's why we add Identity()
-    sequence0 = Sequence([translation, map_axis, affine_2d_to_3d, Identity()])
-    sequence1 = Sequence([Sequence([translation, map_axis]), affine_2d_to_3d, Identity()])
-    sequence2 = Sequence([translation, Sequence([map_axis, affine_2d_to_3d, Identity()]), Identity()])
+    # Composing a 2D-to-3D affine last gives the same result with or without nested sequences.
+    sequence0 = Sequence([translation, map_axis, affine_2d_to_3d])
+    sequence1 = Sequence([Sequence([translation, map_axis]), affine_2d_to_3d])
+    sequence2 = Sequence([translation, Sequence([map_axis, affine_2d_to_3d])])
     matrix0 = sequence0.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y", "z"))
     matrix1 = sequence1.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y", "z"))
     matrix2 = sequence2.to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y", "z"))
