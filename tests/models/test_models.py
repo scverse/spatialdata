@@ -797,9 +797,7 @@ def test_shapes_parse_validates_named_geometry_column():
         ShapesModel.parse(GeoDataFrame({"geometry": ["not a geometry"], "active": [polygon]}, geometry="active"))
     with pytest.raises(ValueError, match="geometry.*empty"):
         ShapesModel.parse(GeoDataFrame(geometry=[]))
-    gdf = GeoDataFrame(
-        {"geometry": GeoSeries([polygon, Point(1, 1)]), "active": [polygon, polygon]}, geometry="active"
-    )
+    gdf = GeoDataFrame({"geometry": GeoSeries([polygon, Point(1, 1)]), "active": [polygon, polygon]}, geometry="active")
     with pytest.raises(ValueError, match="The geometry column of a Shapes element"):
         ShapesModel.parse(gdf)
 
