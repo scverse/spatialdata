@@ -580,7 +580,12 @@ class ShapesModel:
         This function is not called by ShapesModel.validate() because computing the unique types by default could be
         expensive.
         """
-        values_geotypes = list(gdf.geom_type.unique())
+        geometry = gdf[cls.GEOMETRY_KEY]
+        if not isinstance(geometry, GeoSeries):
+            raise ValueError(f"Column `{cls.GEOMETRY_KEY}` must be a GeoSeries.")
+        if geometry.empty:
+            raise ValueError(f"Column `{cls.GEOMETRY_KEY}` is empty.")
+        values_geotypes = list(geometry.geom_type.unique())
         if values_geotypes == ["Point"]:
             return
         if set(values_geotypes).issubset(["Polygon", "MultiPolygon"]):
@@ -680,6 +685,7 @@ class ShapesModel:
         if not isinstance(gc, GeometryCollection):
             raise ValueError(f"`{data}` does not contain a `GeometryCollection`.")
         geo_df = GeoDataFrame({"geometry": gc.geoms})
+        cls.validate_shapes_not_mixed_types(geo_df)
         if isinstance(geo_df["geometry"].iloc[0], Point):
             if radius is None:
                 raise ValueError("If `geometry` is `Circles`, `radius` must be provided.")
@@ -699,6 +705,7 @@ class ShapesModel:
     ) -> GeoDataFrame:
         if "geometry" not in data.columns:
             raise ValueError("`geometry` column not found in `GeoDataFrame`.")
+        cls.validate_shapes_not_mixed_types(data)
         if isinstance(data["geometry"].iloc[0], Point) and cls.RADIUS_KEY not in data.columns:
             raise ValueError(f"Column `{cls.RADIUS_KEY}` not found.")
         _parse_transformations(data, transformations)

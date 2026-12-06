@@ -18,11 +18,11 @@ import pytest
 from anndata import AnnData
 from dask.array.core import from_array
 from dask.dataframe import DataFrame as DaskDataFrame
-from geopandas import GeoDataFrame
+from geopandas import GeoDataFrame, GeoSeries
 from numpy.random import default_rng
 from packaging.version import Version
-from shapely.geometry import MultiPolygon, Point, Polygon
-from shapely.io import to_ragged_array
+from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon
+from shapely.io import to_geojson, to_ragged_array
 from spatial_image import to_spatial_image
 from xarray import DataArray, DataTree
 
@@ -764,6 +764,42 @@ def test_model_polygon_z():
         match="The geometry column of the GeoDataFrame has 3 dimensions, while 2 is expected. Please consider",
     ):
         _ = ShapesModel.parse(gpd.GeoDataFrame(geometry=[polygon]))
+
+
+@pytest.mark.parametrize("points_first", [False, True])
+@pytest.mark.parametrize("from_geojson", [False, True])
+def test_shapes_parse_rejects_points_mixed_with_polygons(tmp_path, points_first, from_geojson):
+    geometries = [Polygon([(0, 0), (1, 0), (0, 1)]), Point(1, 1)]
+    if points_first:
+        geometries.reverse()
+    if from_geojson:
+        src = tmp_path / "mixed.geojson"
+        src.write_text(to_geojson(GeometryCollection(geometries)))
+        with pytest.raises(ValueError, match="The geometry column of a Shapes element"):
+            ShapesModel.parse(src, radius=1)
+    else:
+        gdf = GeoDataFrame({"geometry": geometries, "radius": [1, 1]})
+        with pytest.raises(ValueError, match="The geometry column of a Shapes element"):
+            ShapesModel.parse(gdf)
+
+
+def test_shapes_parse_accepts_polygons_with_multipolygons(tmp_path):
+    polygons = [Polygon([(0, 0), (1, 0), (0, 1)]), MultiPolygon([Polygon([(2, 2), (3, 2), (2, 3)])])]
+    src = tmp_path / "polygons.geojson"
+    src.write_text(to_geojson(GeometryCollection(polygons)))
+    assert list(ShapesModel.parse(src).geom_type) == ["Polygon", "MultiPolygon"]
+    assert list(ShapesModel.parse(GeoDataFrame(geometry=polygons)).geom_type) == ["Polygon", "MultiPolygon"]
+
+
+def test_shapes_parse_validates_named_geometry_column():
+    polygon = Polygon([(0, 0), (1, 0), (0, 1)])
+    with pytest.raises(ValueError, match="geometry.*GeoSeries"):
+        ShapesModel.parse(GeoDataFrame({"geometry": ["not a geometry"], "active": [polygon]}, geometry="active"))
+    with pytest.raises(ValueError, match="geometry.*empty"):
+        ShapesModel.parse(GeoDataFrame(geometry=[]))
+    gdf = GeoDataFrame({"geometry": GeoSeries([polygon, Point(1, 1)]), "active": [polygon, polygon]}, geometry="active")
+    with pytest.raises(ValueError, match="The geometry column of a Shapes element"):
+        ShapesModel.parse(gdf)
 
 
 def test_force2d():
