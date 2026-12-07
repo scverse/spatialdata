@@ -39,7 +39,27 @@ storage-format-0.4_spatialdata-0.6.0/
 - The zip holds the store with paths relative to the store root, so it can be opened as a Zarr
   `ZipStore`. Timestamps and file order are fixed, so the same environment gives the same bytes.
 
-Every store holds the same small object, one element of each type, defined in `build.py`.
+Every store holds the same small object:
+
+```
+SpatialData object
+├── Images
+│     └── 'image_multiscale': DataTree[cyx] (3, 16, 16), (3, 8, 8)
+├── Labels
+│     └── 'labels_single_scale': DataArray[yx] (16, 16)
+├── Points
+│     └── 'points': DataFrame with shape: (<Delayed>, 4) (2D points)
+├── Shapes
+│     ├── 'circles': GeoDataFrame shape: (2, 2) (2D shapes)
+│     └── 'polygons': GeoDataFrame shape: (2, 1) (2D shapes)
+└── Tables
+      └── 'table': AnnData (2, 3)
+with coordinate systems:
+    ▸ 'aligned', with elements:
+        image_multiscale (Images), circles (Shapes)
+    ▸ 'global', with elements:
+        image_multiscale (Images), labels_single_scale (Labels), points (Points), circles (Shapes), polygons (Shapes)
+```
 
 ## Regenerating
 
