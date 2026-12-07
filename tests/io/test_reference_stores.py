@@ -10,13 +10,15 @@ from __future__ import annotations
 import importlib.util
 import sys
 import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
 
-from spatialdata import read_zarr
+from spatialdata import SpatialData, read_zarr
 from spatialdata.testing import assert_spatial_data_objects_are_identical
 
 REFERENCE_STORES = Path(__file__).resolve().parents[1] / "data" / "reference_stores"
@@ -39,11 +41,37 @@ def _load(name: str) -> ModuleType:
 _generate = _load("generate")
 _build = _load("build")
 
-# Accepted differences between a reference store, read with the current code, and the object from
-# ``build.py``: store name -> (reason, keyword arguments for
-# ``assert_spatial_data_objects_are_identical``). Every entry needs a reason; keep this empty
-# unless a store legitimately differs.
-ACCEPTED_DIFFERENCES: dict[str, tuple[str, dict[str, Any]]] = {}
+
+@dataclass(frozen=True)
+class AcceptedDifference:
+    """A legitimate difference between a reference store, read with the current code, and ``build.py``."""
+
+    reason: str
+    # keyword arguments for ``assert_spatial_data_objects_are_identical``
+    kwargs: dict[str, Any] = field(default_factory=dict)
+    # applied in place to both objects before they are compared
+    normalize: Callable[[SpatialData], None] | None = None
+
+
+def _table_names_as_object(sdata: SpatialData) -> None:
+    for table in sdata.tables.values():
+        table.obs_names = table.obs_names.astype(object)
+        table.var_names = table.var_names.astype(object)
+
+
+# Store name -> accepted difference. Every entry needs a reason; keep this empty unless a store
+# legitimately differs.
+ACCEPTED_DIFFERENCES: dict[str, AcceptedDifference] = {
+    "storage-format-0.4_spatialdata-0.9.0": AcceptedDifference(
+        reason=(
+            "Written with pandas 3, which stores the table's obs and var names as nullable strings marked "
+            "with NaN as missing value. anndata before 0.13 (e.g. 0.12.7 in the min environment) reads them "
+            "as StringDtype with pd.NA, while pandas 2 builds them as object: the names are equal, only the "
+            "dtype differs. Remove once the minimum anndata is 0.13."
+        ),
+        normalize=_table_names_as_object,
+    ),
+}
 
 
 @pytest.fixture(params=_generate.WRITERS, ids=lambda writer: writer.name)
@@ -64,8 +92,12 @@ def test_read_reference_store(reference_store: tuple[str, Path]) -> None:
 
     assert sdata.path is not None
     assert Path(sdata.path).resolve() == store.resolve()
-    _, kwargs = ACCEPTED_DIFFERENCES.get(name, ("", {}))
-    assert_spatial_data_objects_are_identical(_build.build_sdata(), sdata, **kwargs)
+    expected = _build.build_sdata()
+    accepted = ACCEPTED_DIFFERENCES.get(name, AcceptedDifference(reason=""))
+    if accepted.normalize is not None:
+        accepted.normalize(expected)
+        accepted.normalize(sdata)
+    assert_spatial_data_objects_are_identical(expected, sdata, **accepted.kwargs)
 
 
 @pytest.mark.parametrize("selection", [("images",), ("labels", "points"), ("shapes", "tables")])
