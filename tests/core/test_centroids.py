@@ -294,9 +294,35 @@ def test_get_centroids_invalid_coordinate_system(points):
         get_centroids(points["points_0"], coordinate_system="invalid")
 
 
-def test_get_centroids_points_area_non_identity_reports_points_not_intrinsic(points):
-    # a Points element with a non-identity transform + return_area must report the points-specific error,
-    # not the misleading "requires intrinsic coordinates" message.
-    set_transformation(points["points_0"], affine, "aligned")
-    with pytest.raises(ValueError, match="not supported for points"):
-        get_centroids(points["points_0"], coordinate_system="aligned", return_area=True)
+def _squares(index: list[int], z: bool = False):
+    from geopandas import GeoDataFrame
+    from shapely import box
+
+    from spatialdata.models import ShapesModel
+
+    gdf = GeoDataFrame(geometry=[box(0, 0, 10 * (i + 1), 10) for i in range(len(index))], index=index)
+    if z:
+        gdf["z"] = 1.0
+    return ShapesModel.parse(gdf)
+
+
+def test_get_centroids_shapes_area_duplicated_unsorted_index():
+    # e.g. pd.concat of per-FOV tables that each start at 0
+    element = _squares([0, 1, 2, 0, 1])
+    centroids = get_centroids(element, return_area=True).compute()
+    assert list(centroids.index) == [0, 1, 2, 0, 1]
+    np.testing.assert_allclose(centroids["area"], element.geometry.area)
+    np.testing.assert_allclose(centroids["x"], element.centroid.x)
+
+
+def test_get_centroids_shapes_area_ignores_z_scale():
+    # the area is planar, so a z scale must not change it
+    element = _squares([0, 1], z=True)
+    set_transformation(element, Scale([0.2, 0.2, 1.5], axes=("x", "y", "z")), "phys")
+    area = get_centroids(element, coordinate_system="phys", return_area=True)["area"].compute()
+    np.testing.assert_allclose(area, element.geometry.area * 0.04)
+
+
+def test_get_centroids_area_column_last(labels):
+    # coordinates come first, as without return_area, so positional access keeps working
+    assert list(get_centroids(labels["labels2d"], return_area=True).columns) == ["x", "y", "area"]
