@@ -6,23 +6,30 @@ The reader on ``main`` can then be tested against bytes it did not write. Storag
 are defined in the specification:
 https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions
 
-Usage, from the repository root (needs ``uv`` and access to PyPI)::
+The stores are committed in ``tests/data/reference_stores/``; this script writes them there.
 
-    python tests/data/reference_stores/generate.py                       # all stores
-    python tests/data/reference_stores/generate.py --storage-format 0.4  # one storage format
-    python tests/data/reference_stores/generate.py --relock              # also re-resolve
+Usage, from the repository root (needs ``uv`` and access to PyPI, except ``--export-md-only``)::
+
+    python tools/reference_stores/generate.py --missing-only        # only stores not committed yet
+    python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
+    python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
+    python tools/reference_stores/generate.py --export-md-only      # only the descriptions
 
 For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the script
 
 1. resolves the writer's environment into ``requirements.txt`` with ``uv pip compile --universal``,
-   using only packages uploaded up to a few days after the release (``--exclude-newer``). An
-   existing ``requirements.txt`` is reused unless ``--relock`` is passed;
+   using only packages uploaded up to a few days after the release (``--exclude-newer``). The
+   requirements are the release, plus the packages the reference module declares in its PEP 723
+   block. An existing ``requirements.txt`` is reused unless ``--relock`` is passed;
 2. installs exactly that environment into a temporary virtual environment with the writer's Python
    version (``Writer.python``), and runs ``write.py`` in it to write the reference object of the
    storage format's data model (``src/spatialdata/datasets/reference/``);
 3. checks the container, element, Zarr and NGFF versions recorded in the store against the
    specification (``STORAGE_FORMATS`` below), and stops if they differ;
 4. zips the store reproducibly to ``storage-format-<version>_spatialdata-<release>.zarr.zip``.
+
+Every run also exports the description of each reference object, from the ``# %% [markdown]``
+blocks of its module, to ``object_description_data_model_<MAJOR>_<MINOR>.md``.
 
 This script uses only the standard library, so it runs with any Python >= 3.12.
 """
@@ -32,9 +39,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -44,6 +53,9 @@ from typing import Any
 logger = logging.getLogger("reference_stores")
 
 HERE = Path(__file__).resolve().parent
+REPOSITORY = HERE.parents[1]
+STORES = REPOSITORY / "tests" / "data" / "reference_stores"
+REFERENCE_MODULES = REPOSITORY / "src" / "spatialdata" / "datasets" / "reference"
 SPEC_URL = "https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions"
 EXCLUDE_NEWER_DAYS = 3  # resolve dependencies as of this many days after the release's upload
 ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)  # earliest date zip supports; keeps archives reproducible
@@ -67,6 +79,11 @@ class StorageFormat:
     shapes: str
     points: str
     tables: str
+
+    @property
+    def object_module(self) -> Path:
+        """The module that builds the reference object of this storage format's data model."""
+        return REFERENCE_MODULES / f"object_data_model_{self.data_model.replace('.', '_')}.py"
 
 
 STORAGE_FORMATS = {
@@ -99,24 +116,29 @@ class Writer:
 
     @property
     def name(self) -> str:
+        """The store's name, also of its folder and zip: ``storage-format-<version>_spatialdata-<release>``."""
         return f"storage-format-{self.storage_format.version}_spatialdata-{self.spatialdata}"
 
     @property
     def folder(self) -> Path:
-        return HERE / self.name
+        """The store's folder, next to the other committed stores."""
+        return STORES / self.name
 
     @property
     def archive(self) -> Path:
+        """The zipped store."""
         return self.folder / f"{self.name}.zarr.zip"
 
     @property
     def exclude_newer(self) -> str:
+        """The date up to which packages are resolved: a few days after the release."""
         return (self.released + timedelta(days=EXCLUDE_NEWER_DAYS)).isoformat()
 
     @property
     def requirements(self) -> list[str]:
-        """The requirements to resolve: the release, plus what a virtual environment of its Python had."""
-        requirements = [f"spatialdata=={self.spatialdata}"]
+        """The requirements to resolve: the release, its reference module's imports, and its Python's venv extras."""
+        # The module's own imports, so the lock shows (``# via``) why each of them is there.
+        requirements = [f"spatialdata=={self.spatialdata}", *module_requirements(self.storage_format.object_module)]
         # Before Python 3.12, ``python -m venv`` and virtualenv installed setuptools into every
         # environment, and some dependencies rely on it without declaring it (xarray-schema imports
         # ``pkg_resources``). ``uv venv`` installs nothing, so add it to the lock, dated like the rest.
@@ -137,6 +159,69 @@ WRITERS = (
     Writer(_SF["0.4"], "0.6.0", date(2025, 11, 3), python="3.12.12"),
     Writer(_SF["0.4"], "0.9.0", date(2026, 11, 13), python="3.12.16"),  # latest stable release when generated
 )
+
+
+# --------------------------------------------------------------------------------------------
+# Reference modules: requirements and descriptions
+# --------------------------------------------------------------------------------------------
+
+# The reference implementation's regular expression, from PEP 723 (inline script metadata).
+_PEP_723 = re.compile(r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$")
+_MARKDOWN_CELL = "# %% [markdown]"
+_CELL = re.compile(r"^# %%( .*)?$")
+
+
+def module_requirements(module: Path) -> list[str]:
+    """Return the ``dependencies`` the module declares in its PEP 723 ``script`` block."""
+    blocks = [m for m in _PEP_723.finditer(module.read_text(encoding="utf-8")) if m.group("type") == "script"]
+    if len(blocks) != 1:
+        raise ValueError(f"{module}: expected one PEP 723 `script` block, found {len(blocks)}")
+    content = "".join(line[2:] if line.startswith("# ") else line[1:] for line in blocks[0]["content"].splitlines(True))
+    dependencies: list[str] = tomllib.loads(content).get("dependencies", [])
+    return dependencies
+
+
+def description_path(module: Path) -> Path:
+    """``object_data_model_1_0.py`` -> ``<stores>/object_description_data_model_1_0.md``."""
+    return STORES / f"object_description_{module.stem.removeprefix('object_')}.md"
+
+
+def export_description(module: Path) -> str:
+    """Return the module's description as Markdown: its percent-format cells, from the first one.
+
+    Markdown cells (``# %% [markdown]``) lose their comment prefix; code cells (``# %%``) become
+    fenced Python blocks. What comes before the first cell (the PEP 723 block, the docstring) is
+    left out. This follows jupytext's percent format closely enough for these modules, without
+    depending on jupytext.
+    """
+    cells: list[tuple[str, list[str]]] = []
+    for number, line in enumerate(module.read_text(encoding="utf-8").splitlines(), start=1):
+        if _CELL.match(line):
+            cells.append(("markdown" if line.strip() == _MARKDOWN_CELL else "code", []))
+        elif cells:
+            kind, lines = cells[-1]
+            if kind == "markdown" and line.strip():
+                if not (line == "#" or line.startswith("# ")):
+                    raise ValueError(f"{module}:{number}: a Markdown cell holds only `#` comment lines: {line!r}")
+                line = line[2:]
+            elif kind == "markdown":
+                line = ""
+            lines.append(line.rstrip())
+    relative = module.relative_to(REPOSITORY).as_posix()
+    parts = [f"<!-- Exported from {relative} by tools/reference_stores/generate.py --export-md-only. Do not edit. -->"]
+    for kind, lines in cells:
+        text = "\n".join(lines).strip("\n")
+        if text:
+            parts.append(text if kind == "markdown" else f"```python\n{text}\n```")
+    return "\n\n".join(parts) + "\n"
+
+
+def export_descriptions() -> None:
+    """Write the description of every reference module next to the stores."""
+    for module in sorted(REFERENCE_MODULES.glob("object_data_model_*.py")):
+        path = description_path(module)
+        path.write_text(export_description(module), encoding="utf-8", newline="\n")
+        logger.info("exported %s", path.relative_to(REPOSITORY).as_posix())
 
 
 # --------------------------------------------------------------------------------------------
@@ -263,7 +348,7 @@ def write(writer: Writer, store: Path, work_dir: Path) -> None:
             str(writer.folder / "requirements.txt"),
         ]
     )  # fmt: skip
-    _run([str(python), "-I", str(HERE / "write.py"), str(store)])
+    _run([str(python), "-I", str(HERE / "write.py"), str(writer.storage_format.object_module), str(store)])
 
 
 def generate(writer: Writer, relock: bool) -> None:
@@ -303,14 +388,29 @@ def main(argv: list[str] | None = None) -> None:
         help="storage format version to generate (repeatable; default: all)",
     )
     parser.add_argument("--relock", action="store_true", help="re-resolve requirements.txt even if it already exists")
+    parser.add_argument(
+        "--missing-only", action="store_true", help="generate only the stores whose zip does not exist yet"
+    )
+    parser.add_argument(
+        "--export-md-only", action="store_true", help="only export the descriptions of the reference objects"
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="also log the commands that are run")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(message)s")
+    if args.export_md_only and (args.storage_format or args.relock or args.missing_only):
+        parser.error("--export-md-only takes no other option")
 
+    export_descriptions()
+    if args.export_md_only:
+        return
     selected = set(args.storage_format or STORAGE_FORMATS)
     for writer in WRITERS:
-        if writer.storage_format.version in selected:
-            generate(writer, relock=args.relock)
+        if writer.storage_format.version not in selected:
+            continue
+        if args.missing_only and writer.archive.is_file():
+            logger.info("[%s] exists, skipped", writer.name)
+            continue
+        generate(writer, relock=args.relock)
 
 
 if __name__ == "__main__":

@@ -22,14 +22,14 @@ from spatialdata import SpatialData, read_zarr
 from spatialdata.datasets import reference_object
 from spatialdata.testing import assert_spatial_data_objects_are_identical
 
-REFERENCE_STORES = Path(__file__).resolve().parents[1] / "data" / "reference_stores"
+REPOSITORY = Path(__file__).resolve().parents[2]
+GENERATOR = REPOSITORY / "tools" / "reference_stores" / "generate.py"
 ELEMENT_TYPES = ("images", "labels", "points", "shapes", "tables")
 
 
-def _load(name: str) -> ModuleType:
-    # ``tests/data`` is not a package: load the generator by file path.
-    path = REFERENCE_STORES / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"reference_stores_{name}", path)
+def _load(path: Path) -> ModuleType:
+    # ``tools`` is not a package: load the generator by file path.
+    spec = importlib.util.spec_from_file_location(f"reference_stores_{path.stem}", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -38,7 +38,7 @@ def _load(name: str) -> ModuleType:
     return module
 
 
-_generate = _load("generate")
+_generate = _load(GENERATOR)
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,9 @@ def reference_store(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[str
     """Extract one reference store into a temporary directory; return its name and path."""
     writer = request.param
     if not writer.archive.is_file():
-        pytest.fail(f"missing reference store {writer.archive}; generate it with {REFERENCE_STORES / 'generate.py'}")
+        pytest.fail(
+            f"missing reference store {writer.archive}; generate it with {GENERATOR.relative_to(REPOSITORY)} --missing-only"
+        )
     store = tmp_path / f"{writer.name}.zarr"
     with zipfile.ZipFile(writer.archive) as archive:
         archive.extractall(store)

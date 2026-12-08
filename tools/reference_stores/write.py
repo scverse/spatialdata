@@ -2,7 +2,7 @@
 
 ``generate.py`` runs this script inside the pinned environment of one writer release::
 
-    <venv>/bin/python -I write.py <path/to/store.zarr>
+    <venv>/bin/python -I write.py <path/to/object_data_model_X_Y.py> <path/to/store.zarr>
 """
 
 from __future__ import annotations
@@ -13,11 +13,10 @@ from pathlib import Path
 from types import ModuleType
 
 
-def _load_build() -> ModuleType:
-    # ``python -I`` keeps the repository's ``src/`` from shadowing the installed release. Load the
-    # reference module by file path: it is standalone, and the installed release doesn't have it.
-    path = Path(__file__).resolve().parents[3] / "src/spatialdata/datasets/reference/object_data_model_1_0.py"
-    spec = importlib.util.spec_from_file_location("reference_stores_build", path)
+def _load(path: Path) -> ModuleType:
+    # ``python -I`` keeps the repository's ``src/`` from shadowing the installed release, and the
+    # installed release doesn't have the reference module. Load it by file path: it is standalone.
+    spec = importlib.util.spec_from_file_location(f"reference_{path.stem}", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -26,10 +25,11 @@ def _load_build() -> ModuleType:
 
 
 def main(argv: list[str]) -> None:
-    """Write the reference object to the store path given as the only argument."""
-    if len(argv) != 1:
-        raise SystemExit("usage: write.py <path/to/store.zarr>")
-    _load_build().build_sdata().write(Path(argv[0]))
+    """Write the reference object built by the given module to the given store path."""
+    if len(argv) != 2:
+        raise SystemExit("usage: write.py <path/to/object_data_model_X_Y.py> <path/to/store.zarr>")
+    module, store = (Path(arg).resolve() for arg in argv)
+    _load(module).build_sdata().write(store)
 
 
 if __name__ == "__main__":

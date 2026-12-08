@@ -70,9 +70,10 @@ or a writer, or when a store turns out to be wrong, and say why in the commit me
 Needs [uv](https://docs.astral.sh/uv/) and access to PyPI. From the repository root:
 
 ```bash
-python tests/data/reference_stores/generate.py                       # all stores
-python tests/data/reference_stores/generate.py --storage-format 0.4  # one storage format
-python tests/data/reference_stores/generate.py --relock              # also re-resolve requirements.txt
+python tools/reference_stores/generate.py --missing-only        # only stores not committed yet
+python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
+python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
+python tools/reference_stores/generate.py --export-md-only      # only the object's description
 ```
 
 The script reuses an existing `requirements.txt`, installs exactly that environment with the
@@ -89,8 +90,9 @@ it.
 
 ## Files
 
-- `generate.py`: resolves, writes, checks and zips the stores; standard library only.
-- `write.py`: runs inside a writer's environment and writes one store.
+- `tools/reference_stores/generate.py`: resolves, writes, checks and zips the stores, and exports
+  the object's description; standard library only.
+- `tools/reference_stores/write.py`: runs inside a writer's environment and writes one store.
 - `src/spatialdata/datasets/reference/object_data_model_1_0.py`: the object every store holds.
   Frozen: a new data model version gets a new module. It must run with spatialdata 0.1.0 and
   later and with `main`, so it uses only public APIs that exist in all of them.
