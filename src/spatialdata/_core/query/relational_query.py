@@ -1210,7 +1210,9 @@ def get_values(
                         UserWarning,
                         stacklevel=2,
                     )
-                for i in range(data_values.shape[1]):
+                n_columns = data_values.shape[1]
+                assert n_columns is not None  # array-API arrays (typed in obsm since anndata 0.14) allow unknown sizes
+                for i in range(n_columns):
                     data[key + f"_{i}"] = data_values[:, i]
             df = pd.DataFrame(data)
         df.index = obs[instance_key]
