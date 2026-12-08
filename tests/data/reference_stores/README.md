@@ -6,7 +6,8 @@ store written by an older release still reads the same.
 
 The reference stores here can: each one was written by a released spatialdata version and is then
 committed unchanged. `tests/io/test_reference_stores.py` reads every store with the current code
-and compares the result with the object the store was written from (`build.py`).
+and compares the result with the object the store was written from
+(`spatialdata.datasets.reference_object`).
 
 ## Stores
 
@@ -90,9 +91,9 @@ it.
 
 - `generate.py`: resolves, writes, checks and zips the stores; standard library only.
 - `write.py`: runs inside a writer's environment and writes one store.
-- `build.py`: the object every store holds. Frozen: changing it means regenerating every store.
-  It must run with spatialdata 0.1.0 and later and with `main`, so it uses only public APIs that
-  exist in all of them.
+- `src/spatialdata/datasets/reference/object_data_model_1_0.py`: the object every store holds.
+  Frozen: a new data model version gets a new module. It must run with spatialdata 0.1.0 and
+  later and with `main`, so it uses only public APIs that exist in all of them.
 
 ## Not covered
 

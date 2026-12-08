@@ -9,4 +9,5 @@ Convenience small datasets
 .. autofunction:: blobs_annotating_element
 .. autofunction:: cells
 .. autofunction:: raccoon
+.. autofunction:: reference_object
 ```

@@ -18,7 +18,8 @@ For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the scr
    using only packages uploaded up to a few days after the release (``--exclude-newer``). An
    existing ``requirements.txt`` is reused unless ``--relock`` is passed;
 2. installs exactly that environment into a temporary virtual environment with the writer's Python
-   version (``Writer.python``), and runs ``write.py`` in it to write the object from ``build.py``;
+   version (``Writer.python``), and runs ``write.py`` in it to write the reference object of the
+   storage format's data model (``src/spatialdata/datasets/reference/``);
 3. checks the container, element, Zarr and NGFF versions recorded in the store against the
    specification (``STORAGE_FORMATS`` below), and stops if they differ;
 4. zips the store reproducibly to ``storage-format-<version>_spatialdata-<release>.zarr.zip``.
@@ -51,13 +52,14 @@ ELEMENT_TYPES = ("images", "labels", "points", "shapes", "tables")
 
 @dataclass(frozen=True)
 class StorageFormat:
-    """The versions a store of one storage format records (``None``: must not be recorded).
+    """The data model a storage format encodes, and the versions its stores record (``None``: not recorded).
 
     This is the only copy of the specification's compatibility matrix in this repository: update
     it when the specification changes.
     """
 
     version: str
+    data_model: str  # data model version MAJOR.MINOR it encodes; picks the reference object
     zarr_format: int
     container: str  # stores that don't record it are read as container 0.1
     raster: str | None
@@ -70,14 +72,14 @@ class StorageFormat:
 STORAGE_FORMATS = {
     sf.version: sf
     for sf in (
-        StorageFormat("0.1", zarr_format=2, container="0.1", raster=None, ngff="0.4", shapes="0.1", points="0.1",
-                      tables="0.1"),
-        StorageFormat("0.2", zarr_format=2, container="0.1", raster="0.1", ngff="0.4", shapes="0.2", points="0.1",
-                      tables="0.1"),
-        StorageFormat("0.3", zarr_format=2, container="0.1", raster="0.2", ngff="0.4-dev-spatialdata", shapes="0.2",
+        StorageFormat("0.1", data_model="1.0", zarr_format=2, container="0.1", raster=None, ngff="0.4", shapes="0.1",
                       points="0.1", tables="0.1"),
-        StorageFormat("0.4", zarr_format=3, container="0.2", raster="0.3", ngff="0.5-dev-spatialdata", shapes="0.3",
-                      points="0.2", tables="0.2"),
+        StorageFormat("0.2", data_model="1.0", zarr_format=2, container="0.1", raster="0.1", ngff="0.4", shapes="0.2",
+                      points="0.1", tables="0.1"),
+        StorageFormat("0.3", data_model="1.0", zarr_format=2, container="0.1", raster="0.2",
+                      ngff="0.4-dev-spatialdata", shapes="0.2", points="0.1", tables="0.1"),
+        StorageFormat("0.4", data_model="1.0", zarr_format=3, container="0.2", raster="0.3",
+                      ngff="0.5-dev-spatialdata", shapes="0.3", points="0.2", tables="0.2"),
     )
 }  # fmt: skip
 

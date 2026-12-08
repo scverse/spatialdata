@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from spatialdata import SpatialData, read_zarr
+from spatialdata.datasets import reference_object
 from spatialdata.testing import assert_spatial_data_objects_are_identical
 
 REFERENCE_STORES = Path(__file__).resolve().parents[1] / "data" / "reference_stores"
@@ -26,8 +27,7 @@ ELEMENT_TYPES = ("images", "labels", "points", "shapes", "tables")
 
 
 def _load(name: str) -> ModuleType:
-    # ``tests/data`` is not a package, and ``write.py`` loads ``build.py`` by file path in each
-    # writer's environment. Load the modules the same way here.
+    # ``tests/data`` is not a package: load the generator by file path.
     path = REFERENCE_STORES / f"{name}.py"
     spec = importlib.util.spec_from_file_location(f"reference_stores_{name}", path)
     if spec is None or spec.loader is None:
@@ -39,12 +39,11 @@ def _load(name: str) -> ModuleType:
 
 
 _generate = _load("generate")
-_build = _load("build")
 
 
 @dataclass(frozen=True)
 class AcceptedDifference:
-    """A legitimate difference between a reference store, read with the current code, and ``build.py``."""
+    """A legitimate difference between a reference store, read with the current code, and its reference object."""
 
     reason: str
     # keyword arguments for ``assert_spatial_data_objects_are_identical``
@@ -74,6 +73,9 @@ ACCEPTED_DIFFERENCES: dict[str, AcceptedDifference] = {
 }
 
 
+_WRITERS = {writer.name: writer for writer in _generate.WRITERS}
+
+
 @pytest.fixture(params=_generate.WRITERS, ids=lambda writer: writer.name)
 def reference_store(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[str, Path]:
     """Extract one reference store into a temporary directory; return its name and path."""
@@ -92,7 +94,7 @@ def test_read_reference_store(reference_store: tuple[str, Path]) -> None:
 
     assert sdata.path is not None
     assert Path(sdata.path).resolve() == store.resolve()
-    expected = _build.build_sdata()
+    expected = reference_object(_WRITERS[name].storage_format.data_model)
     accepted = ACCEPTED_DIFFERENCES.get(name, AcceptedDifference(reason=""))
     if accepted.normalize is not None:
         accepted.normalize(expected)
@@ -111,3 +113,8 @@ def test_read_reference_store_selection(reference_store: tuple[str, Path], selec
             assert n_elements > 0, f"{element_type} selected but not read"
         else:
             assert n_elements == 0, f"{element_type} read but not selected"
+
+
+def test_reference_object_unknown_data_model() -> None:
+    with pytest.raises(ValueError, match="no reference object for data model '0.9'"):
+        reference_object("0.9")

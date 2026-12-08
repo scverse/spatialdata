@@ -14,10 +14,9 @@ from types import ModuleType
 
 
 def _load_build() -> ModuleType:
-    # ``python -I`` keeps the repository's ``src/`` from shadowing the installed release, but it also
-    # removes this script's folder from ``sys.path``. Load ``build.py`` by file path instead of
-    # importing it; the tests load it the same way, since ``tests/data`` is not a package.
-    path = Path(__file__).resolve().with_name("build.py")
+    # ``python -I`` keeps the repository's ``src/`` from shadowing the installed release. Load the
+    # reference module by file path: it is standalone, and the installed release doesn't have it.
+    path = Path(__file__).resolve().parents[3] / "src/spatialdata/datasets/reference/object_data_model_1_0.py"
     spec = importlib.util.spec_from_file_location("reference_stores_build", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
