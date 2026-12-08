@@ -2009,7 +2009,12 @@ class SpatialData:
 
     @property
     def images(self) -> Images:
-        """Return images as a Dict of name to image data."""
+        """A mapping from element names to image data.
+
+        Each image is an :class:`xarray.DataArray` at a single resolution or an
+        :class:`xarray.DataTree` at multiple resolutions. Pixel arrays can be
+        backed by Dask for lazy computation.
+        """
         return self._images
 
     @images.setter
@@ -2022,7 +2027,11 @@ class SpatialData:
 
     @property
     def labels(self) -> Labels:
-        """Return labels as a Dict of name to label data."""
+        """A mapping from element names to label data.
+
+        Each value is an :class:`xarray.DataArray` at a single resolution or
+        an :class:`xarray.DataTree` at multiple resolutions.
+        """
         return self._labels
 
     @labels.setter
@@ -2035,7 +2044,7 @@ class SpatialData:
 
     @property
     def points(self) -> Points:
-        """Return points as a Dict of name to point data."""
+        """A mapping from element names to point data as Dask DataFrames."""
         return self._points
 
     @points.setter
@@ -2048,7 +2057,7 @@ class SpatialData:
 
     @property
     def shapes(self) -> Shapes:
-        """Return shapes as a Dict of name to shape data."""
+        """A mapping from element names to shape data as :class:`geopandas.GeoDataFrame` objects."""
         return self._shapes
 
     @shapes.setter
