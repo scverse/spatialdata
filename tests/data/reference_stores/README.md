@@ -173,6 +173,10 @@ formatters skip this folder, so they don't change files after their sum is recor
   specification's storage format versions in this repository, to check every written store
   against them; update it when the specification changes.
 - `tools/reference_stores/write.py`: runs inside a writer's environment and writes one store.
+- `tools/reference_stores/check_mirror.py`: compares the published copy with this folder. The
+  "Reference stores mirror" workflow runs it on the 1st and 15th of each month and opens an issue
+  when they differ. On pull requests that change this folder, it checks only that published zips
+  and `requirements.txt` files are unchanged.
 
 ## Not covered
 
