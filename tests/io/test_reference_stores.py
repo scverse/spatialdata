@@ -1,13 +1,15 @@
-"""Read the committed reference stores of each storage format version.
+"""Read the committed reference stores of each storage format version, and check their files.
 
 The stores in ``tests/data/reference_stores`` were written by released spatialdata versions (see
 the README there), so these tests check that the current reader still reads them, independently of
-the current writer.
+the current writer. The other tests check that the folder matches its manifest, ``index.json``, and
+that each reference object's exported description matches its module.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import zipfile
 from collections.abc import Callable
@@ -120,3 +122,52 @@ def test_read_reference_store_selection(reference_store: tuple[str, Path], selec
 def test_reference_object_unknown_data_model() -> None:
     with pytest.raises(ValueError, match="no reference object for data model '0.9'"):
         reference_object("0.9")
+
+
+_REFRESH = f"python {GENERATOR.relative_to(REPOSITORY).as_posix()} --export-md-only"
+
+
+def test_index_is_up_to_date() -> None:
+    committed = json.loads((_generate.STORES / _generate.INDEX).read_text(encoding="utf-8"))
+    current = _generate.build_index()
+    changed = sorted(
+        path
+        for path in committed["files"].keys() | current["files"].keys()
+        if committed["files"].get(path) != current["files"].get(path)
+    )
+    assert not changed, (
+        f"files differ from index.json: {changed}. Published zips and requirements.txt files must not change; "
+        f"after editing README.md, LICENSE or a description, run `{_REFRESH}`."
+    )
+    assert committed == current, f"index.json is out of date; run `{_REFRESH}`."
+    assert (_generate.STORES / _generate.INDEX).read_text(encoding="utf-8") == _generate.dump_index(committed)
+
+
+def test_index_lists_every_file() -> None:
+    listed = set(json.loads((_generate.STORES / _generate.INDEX).read_text(encoding="utf-8"))["files"])
+    on_disk = {
+        path.relative_to(_generate.STORES).as_posix()
+        for path in _generate.STORES.rglob("*")
+        if path.is_file() and path.name not in {_generate.INDEX, ".DS_Store"}
+    }
+    assert on_disk == listed, f"not in index.json: {sorted(on_disk - listed)}; missing: {sorted(listed - on_disk)}"
+
+
+@pytest.mark.parametrize(
+    "module", sorted(_generate.REFERENCE_MODULES.glob("object_data_model_*.py")), ids=lambda path: path.stem
+)
+def test_description_is_exported(module: Path) -> None:
+    exported = _generate.description_path(module)
+    assert exported.is_file(), f"missing {exported.name}; run `{_REFRESH}`."
+    assert exported.read_text(encoding="utf-8") == _generate.export_description(module), (
+        f"{exported.name} differs from the Markdown blocks of {module.name}; run `{_REFRESH}`."
+    )
+
+
+def test_every_data_model_has_a_reference_object() -> None:
+    from spatialdata.datasets.reference import DATA_MODELS
+
+    modules = {path.stem for path in _generate.REFERENCE_MODULES.glob("object_data_model_*.py")}
+    assert set(DATA_MODELS.values()) == modules
+    for storage_format in _generate.STORAGE_FORMATS.values():
+        assert storage_format.object_module.is_file(), storage_format

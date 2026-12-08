@@ -1,13 +1,12 @@
 # Reference stores of each storage format version
 
-The round-trip tests in `tests/io/test_format.py` write a store and read it back with the same
-code, so they still pass if the writer and the reader change together. They cannot show that a
-store written by an older release still reads the same.
+Small SpatialData stores, one or two per storage format version, each written by a released
+version of the Python package `spatialdata`. Every store holds the same reference object, with
+fixed values, so a reader of SpatialData stores can check what it reads from each storage format
+against a known answer.
 
-The reference stores here can: each one was written by a released spatialdata version and is then
-committed unchanged. `tests/io/test_reference_stores.py` reads every store with the current code
-and compares the result with the object the store was written from
-(`spatialdata.datasets.reference_object`).
+They are committed in the spatialdata repository, in `tests/data/reference_stores/`, and published
+unchanged at <https://exampledata.scverse.org/spatialdata/reference_stores/>, with the same layout.
 
 ## Stores
 
@@ -15,32 +14,43 @@ Each **storage format version** is written by the first and the last spatialdata
 it by default. For the current storage format, the last one is the latest stable release when the
 stores were generated.
 
-  | Storage format | Written by                  |
-  | -------------- | --------------------------- |
-  | 0.1            | spatialdata 0.1.0 and 0.2.1 |
-  | 0.2            | spatialdata 0.2.2 and 0.3.0 |
-  | 0.3            | spatialdata 0.4.0 and 0.5.0 |
-  | 0.4            | spatialdata 0.6.0 and 0.9.0 |
+| Storage format | Data model | Written by                  |
+| -------------- | ---------- | --------------------------- |
+| 0.1            | 1.0        | spatialdata 0.1.0 and 0.2.1 |
+| 0.2            | 1.0        | spatialdata 0.2.2 and 0.3.0 |
+| 0.3            | 1.0        | spatialdata 0.4.0 and 0.5.0 |
+| 0.4            | 1.0        | spatialdata 0.6.0 and 0.9.0 |
 
-For what each storage format contains (container, element, Zarr and NGFF versions), see the
+For what each storage format contains (container, element, Zarr and NGFF versions) and the data
+model it encodes, see the
 [storage format versions](https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions)
-in the specification. `generate.py` keeps the only copy of those versions in this repository, to
-check every written store against them; update it when the specification changes.
-
-Each store has its own folder, named after the storage format and the writer:
+in the specification.
 
 ```
-storage-format-0.4_spatialdata-0.6.0/
-├── requirements.txt                                  # the writer's environment, for every platform
-└── storage-format-0.4_spatialdata-0.6.0.zarr.zip     # the store, zipped
+reference_stores/
+├── README.md                                  # this file
+├── LICENSE                                    # BSD-3-Clause, as spatialdata
+├── index.json                                 # manifest: every file with its sha256, and each store
+├── object_description_data_model_1_0.md       # the reference object of data model 1.0
+└── storage-format-0.4_spatialdata-0.6.0/
+    ├── requirements.txt                       # the writer's environment, for every platform
+    └── storage-format-0.4_spatialdata-0.6.0.zarr.zip
 ```
 
-- `requirements.txt` is resolved with `uv pip compile --universal` for the writer's Python version,
-  from packages uploaded up to three days after the release. Its header records the exact command.
-- The zip holds the store with paths relative to the store root, so it can be opened as a Zarr
-  `ZipStore`. Timestamps and file order are fixed, so the same environment gives the same bytes.
+- **The zip** holds the store, uncompressed, with paths relative to the store root: open it as a
+  Zarr `ZipStore`, or unzip it into a folder named `<name>.zarr`. It doesn't contain a top-level
+  `<name>.zarr/` folder.
+- **`requirements.txt`** pins the writer's environment: the spatialdata release and every
+  dependency, resolved with `uv pip compile --universal` for the writer's Python version, from
+  packages uploaded up to three days after the release. Its header records the exact command.
+- **`index.json`** lists, per store, its storage format, data model, spatialdata release and Python
+  version, and, per file, its sha256 and size.
 
-Every store holds the same small object:
+## The reference object
+
+`object_description_data_model_1_0.md` describes the object every store here holds, element by
+element, with the code that builds it. In Python, it is `spatialdata.datasets.reference_object("1.0")`.
+In short:
 
 ```
 SpatialData object
@@ -62,40 +72,107 @@ with coordinate systems:
         image_multiscale (Images), labels_single_scale (Labels), points (Points), circles (Shapes), polygons (Shapes)
 ```
 
+The object is frozen. A new data model version gets a new reference object, with its own
+description, and the stores of the storage formats that encode it.
+
+## Downloading and verifying
+
+Download `index.json` and the files you need from
+<https://exampledata.scverse.org/spatialdata/reference_stores/>, and compare each file's sha256
+with the one in `index.json`:
+
+```bash
+base=https://exampledata.scverse.org/spatialdata/reference_stores
+name=storage-format-0.4_spatialdata-0.6.0
+curl -fsSO "$base/index.json"
+curl -fsSO "$base/$name/$name.zarr.zip"
+sha256sum "$name.zarr.zip"   # equal to index.json's files["<name>/<name>.zarr.zip"].sha256
+```
+
+Published zips and `requirements.txt` files are never replaced: a store that turns out to be wrong
+is fixed under a new name. `README.md`, `index.json` and the object descriptions may be updated.
+
+## License
+
+BSD-3-Clause, as spatialdata; see `LICENSE`.
+
+## Testing spatialdata against them
+
+The round-trip tests in `tests/io/test_format.py` write a store and read it back with the same
+code, so they still pass if the writer and the reader change together. They cannot show that a
+store written by an older release still reads the same.
+
+`tests/io/test_reference_stores.py` can: it reads every store with the current code and compares
+the result with the reference object of the store's data model. The tests also check every file
+against `index.json`, and the exported description against its module.
+
 ## Regenerating
 
 Committed stores are not meant to be regenerated. Regenerate a store only to add a storage format
-or a writer, or when a store turns out to be wrong, and say why in the commit message.
+or a writer, or when a store turns out to be wrong, and say why in the commit message. A store that
+is already published can't be replaced (see above): fix it under a new writer instead.
 
-Needs [uv](https://docs.astral.sh/uv/) and access to PyPI. From the repository root:
+### Adding a store
+
+1. In a branch, add a `Writer` to `WRITERS` in `tools/reference_stores/generate.py`. For a new
+   storage format, also add its `StorageFormat`, from the specification. For a new data model
+   version, also add its module in `src/spatialdata/datasets/reference/` (copy the latest, keep
+   it standalone) and register it in `DATA_MODELS` there. The read tests now fail: the store is
+   missing.
+2. Generate the missing store, from the repository root (needs [uv](https://docs.astral.sh/uv/)
+   and access to PyPI):
+
+   ```bash
+   python tools/reference_stores/generate.py --missing-only
+   ```
+
+   Commit the new store folder (zip and `requirements.txt`), `index.json` and any changed
+   description, and push. In review, check that only new files were added: the diff of
+   `index.json` adds entries and changes none of a published zip or `requirements.txt`. The tests
+   check that the store reads back as the reference object and matches `index.json`.
+3. After the merge into `main`, publish: trigger the `upload_reference_stores` DAG in
+   [spatialdata-integration-testing](https://github.com/scverse/spatialdata-integration-testing).
+   It uploads the files `index.json` lists, and only those not published yet.
+
+All options, from the repository root:
 
 ```bash
 python tools/reference_stores/generate.py --missing-only        # only stores not committed yet
 python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
 python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
-python tools/reference_stores/generate.py --export-md-only      # only the object's description
+python tools/reference_stores/generate.py --export-md-only      # only the descriptions and index.json
 ```
 
 The script reuses an existing `requirements.txt`, installs exactly that environment with the
-writer’s Python version, writes the store with `write.py`, checks the recorded versions against the
-specification, and zips the store. It stops if the versions differ.
+writer's Python version, writes the store with `write.py`, checks the recorded versions against the
+specification, and zips the store. It stops if the versions differ. Every run then re-exports the
+descriptions and rewrites `index.json`.
 
-Each writer runs on the Python of its release date: Python 3.12 if the release’s CI tested it,
+Each writer runs on the Python of its release date: Python 3.12 if the release's CI tested it,
 otherwise the newest minor version it tested, at the last patch release published on or before the
 release. Old dependencies can break on later patch releases (dask 2024.2.1 and older fail to import
 on Python 3.12.3 and later). The versions are set in `generate.py` (`Writer.python`).
-Writers on Python 3.11 or older also get setuptools in their environment, as virtual environments
-of those Python versions had it, and some old dependencies import `pkg_resources` without declaring
-it.
+Each writer's environment also gets the packages the reference module declares in its PEP 723
+block, and, on Python 3.11 or older, setuptools, as virtual environments of those Python versions
+had it and some old dependencies import `pkg_resources` without declaring it.
+
+### Editing this folder
+
+`index.json` holds the sha256 of this README, the license and the descriptions too. After editing
+any of them, or a description's Markdown blocks in its module, run
+`python tools/reference_stores/generate.py --export-md-only` and commit the result. Pre-commit's
+formatters skip this folder, so they don't change files after their sum is recorded.
 
 ## Files
 
-- `tools/reference_stores/generate.py`: resolves, writes, checks and zips the stores, and exports
-  the object's description; standard library only.
+- `src/spatialdata/datasets/reference/object_data_model_1_0.py`: the reference object for data
+  model 1.0, with its description. Frozen. It must run with spatialdata 0.1.0 and later and with
+  `main`, so it uses only public APIs that exist in all of them.
+- `tools/reference_stores/generate.py`: resolves, writes, checks and zips the stores, exports the
+  descriptions and writes `index.json`; standard library only. It keeps the only copy of the
+  specification's storage format versions in this repository, to check every written store
+  against them; update it when the specification changes.
 - `tools/reference_stores/write.py`: runs inside a writer's environment and writes one store.
-- `src/spatialdata/datasets/reference/object_data_model_1_0.py`: the object every store holds.
-  Frozen: a new data model version gets a new module. It must run with spatialdata 0.1.0 and
-  later and with `main`, so it uses only public APIs that exist in all of them.
 
 ## Not covered
 

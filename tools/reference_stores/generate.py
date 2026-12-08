@@ -13,7 +13,7 @@ Usage, from the repository root (needs ``uv`` and access to PyPI, except ``--exp
     python tools/reference_stores/generate.py --missing-only        # only stores not committed yet
     python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
     python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
-    python tools/reference_stores/generate.py --export-md-only      # only the descriptions
+    python tools/reference_stores/generate.py --export-md-only      # only the descriptions and index.json
 
 For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the script
 
@@ -29,7 +29,8 @@ For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the scr
 4. zips the store reproducibly to ``storage-format-<version>_spatialdata-<release>.zarr.zip``.
 
 Every run also exports the description of each reference object, from the ``# %% [markdown]``
-blocks of its module, to ``object_description_data_model_<MAJOR>_<MINOR>.md``.
+blocks of its module, to ``object_description_data_model_<MAJOR>_<MINOR>.md``, and then rewrites
+the manifest, ``index.json``: every published file with its sha256, and what each store holds.
 
 This script uses only the standard library, so it runs with any Python >= 3.12.
 """
@@ -37,6 +38,7 @@ This script uses only the standard library, so it runs with any Python >= 3.12.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import re
@@ -57,6 +59,8 @@ REPOSITORY = HERE.parents[1]
 STORES = REPOSITORY / "tests" / "data" / "reference_stores"
 REFERENCE_MODULES = REPOSITORY / "src" / "spatialdata" / "datasets" / "reference"
 SPEC_URL = "https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions"
+PUBLIC_URL = "https://exampledata.scverse.org/spatialdata/reference_stores/"  # mirror of STORES
+INDEX = "index.json"
 EXCLUDE_NEWER_DAYS = 3  # resolve dependencies as of this many days after the release's upload
 ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)  # earliest date zip supports; keeps archives reproducible
 ELEMENT_TYPES = ("images", "labels", "points", "shapes", "tables")
@@ -148,6 +152,8 @@ class Writer:
 
 
 _SF = STORAGE_FORMATS
+# One storage format per data model, for its reference module; all encoding it share the module.
+STORAGE_FORMATS_BY_DATA_MODEL = {sf.data_model: sf for sf in STORAGE_FORMATS.values()}
 WRITERS = (
     # 0.1.0 is the first release with the ``tables/<name>`` layout; earlier releases wrote ``table/table``.
     Writer(_SF["0.1"], "0.1.0", date(2024, 3, 24), python="3.10.14", records_container=False),  # CI: 3.9, 3.10
@@ -309,6 +315,70 @@ def zip_store(store: Path, destination: Path) -> int:
 
 
 # --------------------------------------------------------------------------------------------
+# The manifest
+# --------------------------------------------------------------------------------------------
+
+
+def sha256(path: Path) -> str:
+    """Return the hex sha256 of a file."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def build_index() -> dict[str, Any]:
+    """Return the manifest of the files in ``STORES``, as ``index.json`` holds it.
+
+    Lists the stores whose zip exists; the files are the ones published, in a fixed order.
+    """
+    data_models = sorted({writer.storage_format.data_model for writer in WRITERS})
+    stores = [writer for writer in WRITERS if writer.archive.is_file()]
+    files = [STORES / "README.md", STORES / "LICENSE"]
+    files += [description_path(STORAGE_FORMATS_BY_DATA_MODEL[dm].object_module) for dm in data_models]
+    for writer in stores:
+        files += [writer.folder / "requirements.txt", writer.archive]
+    return {
+        "description": (
+            "Reference stores of the SpatialData storage format versions: each holds the reference object of "
+            "the data model its storage format encodes, written by a released spatialdata version. See README.md."
+        ),
+        "url": PUBLIC_URL,
+        "license": "BSD-3-Clause",
+        "specification": SPEC_URL,
+        "data_models": {
+            dm: {
+                "description": description_path(STORAGE_FORMATS_BY_DATA_MODEL[dm].object_module).name,
+                "python": f"spatialdata.datasets.reference_object({dm!r})",
+            }
+            for dm in data_models
+        },
+        "stores": {
+            writer.name: {
+                "storage_format": writer.storage_format.version,
+                "data_model": writer.storage_format.data_model,
+                "spatialdata": writer.spatialdata,
+                "python": writer.python,
+                "zip": writer.archive.relative_to(STORES).as_posix(),
+                "requirements": (writer.folder / "requirements.txt").relative_to(STORES).as_posix(),
+            }
+            for writer in stores
+        },
+        "files": {
+            path.relative_to(STORES).as_posix(): {"sha256": sha256(path), "size": path.stat().st_size} for path in files
+        },
+    }
+
+
+def dump_index(index: dict[str, Any]) -> str:
+    """Serialize the manifest as ``index.json`` stores it."""
+    return json.dumps(index, indent=2) + "\n"
+
+
+def write_index() -> None:
+    """Rewrite ``index.json`` from the files in ``STORES``."""
+    (STORES / INDEX).write_text(dump_index(build_index()), encoding="utf-8", newline="\n")
+    logger.info("wrote %s", (STORES / INDEX).relative_to(REPOSITORY).as_posix())
+
+
+# --------------------------------------------------------------------------------------------
 # Generating
 # --------------------------------------------------------------------------------------------
 
@@ -394,7 +464,9 @@ def main(argv: list[str] | None = None) -> None:
         "--missing-only", action="store_true", help="generate only the stores whose zip does not exist yet"
     )
     parser.add_argument(
-        "--export-md-only", action="store_true", help="only export the descriptions of the reference objects"
+        "--export-md-only",
+        action="store_true",
+        help="only export the descriptions of the reference objects and rewrite index.json",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="also log the commands that are run")
     args = parser.parse_args(argv)
@@ -403,16 +475,16 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--export-md-only takes no other option")
 
     export_descriptions()
-    if args.export_md_only:
-        return
-    selected = set(args.storage_format or STORAGE_FORMATS)
-    for writer in WRITERS:
-        if writer.storage_format.version not in selected:
-            continue
-        if args.missing_only and writer.archive.is_file():
-            logger.info("[%s] exists, skipped", writer.name)
-            continue
-        generate(writer, relock=args.relock)
+    if not args.export_md_only:
+        selected = set(args.storage_format or STORAGE_FORMATS)
+        for writer in WRITERS:
+            if writer.storage_format.version not in selected:
+                continue
+            if args.missing_only and writer.archive.is_file():
+                logger.info("[%s] exists, skipped", writer.name)
+                continue
+            generate(writer, relock=args.relock)
+    write_index()
 
 
 if __name__ == "__main__":
