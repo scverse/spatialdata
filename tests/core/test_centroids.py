@@ -326,3 +326,17 @@ def test_get_centroids_shapes_area_ignores_z_scale():
 def test_get_centroids_area_column_last(labels):
     # coordinates come first, as without return_area, so positional access keeps working
     assert list(get_centroids(labels["labels2d"], return_area=True).columns) == ["x", "y", "area"]
+
+
+@pytest.mark.parametrize("shapes_name", ["poly", "multipoly"])
+def test_get_centroids_shapes_area_sheared(shapes, shapes_name: str):
+    # a shear has off-diagonal terms, so only |det| (here 6), not the product of the diagonal (8), gives the area
+    element = shapes[shapes_name]
+    shear = Affine(
+        np.array([[2.0, 1.0, 0.0], [2.0, 4.0, 0.0], [0.0, 0.0, 1.0]]), input_axes=("x", "y"), output_axes=("x", "y")
+    )
+    set_transformation(element, shear, "sheared")
+    area = get_centroids(element, coordinate_system="sheared", return_area=True)["area"].compute().to_numpy()
+    expected = transform(element, to_coordinate_system="sheared").geometry.area.to_numpy()
+    np.testing.assert_allclose(area, expected)
+    np.testing.assert_allclose(area, element.geometry.area.to_numpy() * 6.0)
