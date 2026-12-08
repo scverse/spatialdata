@@ -1413,10 +1413,11 @@ class SpatialData:
 
         Notes
         -----
-        Writing a lazy element computes the data needed on disk, but does not replace the element's in-memory Dask
-        graph. To use the stored data in subsequent operations, reopen the store with
-        :func:`spatialdata.read_zarr`. To keep the computed chunks in memory, call ``persist()`` on the lazy element
-        and retain the returned element; the original element remains unchanged.
+        Writing a lazy element evaluates it and writes the result to disk while keeping its in-memory Dask graph.
+        To use the stored data in subsequent operations, reopen the store with :func:`spatialdata.read_zarr`.
+        To reuse computed chunks in memory, call ``persist()`` before writing and retain the returned element,
+        for example ``sdata[name] = sdata[name].persist()`` for a Dask-backed image. This avoids evaluating
+        the same graph separately for the write and for later use.
 
         If you pass a list of names, the elements will be written one by one. If an error occurs during the writing of
         an element, the writing of the remaining elements will not be attempted.
