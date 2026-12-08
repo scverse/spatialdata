@@ -14,6 +14,8 @@ Usage, from the repository root (needs ``uv`` and access to PyPI, except ``--exp
     python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
     python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
     python tools/reference_stores/generate.py --export-md-only      # only the descriptions and index.json
+    python tools/reference_stores/generate.py --verify --store storage-format-0.4_spatialdata-0.6.0
+                                                                    # regenerate, compare, write nothing
 
 For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the script
 
@@ -423,12 +425,8 @@ def write(writer: Writer, store: Path, work_dir: Path) -> None:
     _run([str(python), "-I", str(HERE / "write.py"), str(writer.storage_format.object_module), str(store)])
 
 
-def generate(writer: Writer, relock: bool) -> None:
-    """Lock, write, check and zip the reference store of one writer."""
-    writer.folder.mkdir(exist_ok=True)
-    if relock or not (writer.folder / "requirements.txt").is_file():
-        logger.info("[%s] resolving the environment", writer.name)
-        lock(writer)
+def build_store(writer: Writer, archive: Path) -> None:
+    """Write, check and zip the reference store of one writer, from its committed lock, to ``archive``."""
     with tempfile.TemporaryDirectory() as tmp:
         work_dir = Path(tmp)
         store = work_dir / "store.zarr"
@@ -439,15 +437,83 @@ def generate(writer: Writer, relock: bool) -> None:
             details = "\n  ".join(problems)
             raise SystemExit(f"[{writer.name}] the store does not match the specification ({SPEC_URL}):\n  {details}")
         store_bytes = sum(p.stat().st_size for p in store.rglob("*") if p.is_file())
-        n_files = zip_store(store, writer.archive)
+        n_files = zip_store(store, archive)
     logger.info(
         "[%s] %s: %d files, %.1f KiB unzipped, %.1f KiB zipped",
         writer.name,
-        writer.archive.name,
+        archive.name,
         n_files,
         store_bytes / 1024,
-        writer.archive.stat().st_size / 1024,
+        archive.stat().st_size / 1024,
     )
+
+
+def generate(writer: Writer, relock: bool) -> None:
+    """Lock, write, check and zip the reference store of one writer."""
+    writer.folder.mkdir(exist_ok=True)
+    if relock or not (writer.folder / "requirements.txt").is_file():
+        logger.info("[%s] resolving the environment", writer.name)
+        lock(writer)
+    build_store(writer, writer.archive)
+
+
+def diff_zips(committed: Path, regenerated: Path, limit: int = 20) -> list[str]:
+    """Return the entries that differ between two zips (by name, size and CRC), at most ``limit``."""
+    if not committed.is_file():
+        return [f"{committed.name}: not committed"]
+    with zipfile.ZipFile(committed) as a, zipfile.ZipFile(regenerated) as b:
+        old = {info.filename: (info.file_size, info.CRC) for info in a.infolist()}
+        new = {info.filename: (info.file_size, info.CRC) for info in b.infolist()}
+    differences = [f"{name}: only committed" for name in sorted(old.keys() - new.keys())]
+    differences += [f"{name}: only regenerated" for name in sorted(new.keys() - old.keys())]
+    differences += [
+        f"{name}: size {old[name][0]} -> {new[name][0]}, crc {old[name][1]:08x} -> {new[name][1]:08x}"
+        for name in sorted(old.keys() & new.keys())
+        if old[name] != new[name]
+    ]
+    if not differences and list(old) != list(new):
+        differences.append("same entries, in another order")
+    if not differences:
+        differences.append("same entries and contents: the zip container differs")
+    return differences[:limit] + ([f"... and {len(differences) - limit} more"] if len(differences) > limit else [])
+
+
+def verify(writer: Writer, keep: Path | None = None) -> list[str]:
+    """Regenerate the store from its committed lock and compare its sha256 with ``index.json``.
+
+    Writes nothing in the repository. Returns the differences; with ``keep``, a differing regenerated
+    zip is copied there for inspection.
+    """
+    key = writer.archive.relative_to(STORES).as_posix()
+    expected = json.loads((STORES / INDEX).read_text(encoding="utf-8"))["files"].get(key, {}).get("sha256")
+    if expected is None:
+        return [f"{key}: not in {INDEX}"]
+    if not (writer.folder / "requirements.txt").is_file():
+        return [f"{writer.name}/requirements.txt: not committed"]
+    with tempfile.TemporaryDirectory() as tmp:
+        regenerated = Path(tmp) / writer.archive.name
+        build_store(writer, regenerated)
+        actual = sha256(regenerated)
+        if actual == expected:
+            logger.info("[%s] regenerated identically: sha256 %s", writer.name, actual)
+            return []
+        problems = [f"{key}: regenerated with sha256 {actual}, {INDEX} has {expected}"]
+        problems += [f"  {difference}" for difference in diff_zips(writer.archive, regenerated)]
+        if keep is not None:
+            keep.mkdir(parents=True, exist_ok=True)
+            regenerated.replace(keep / regenerated.name)
+    return problems
+
+
+def selected_writers(storage_formats: list[str] | None, stores: list[str] | None) -> list[Writer]:
+    """The writers selected by ``--storage-format`` and ``--store`` (default: all)."""
+    if not storage_formats and not stores:
+        return list(WRITERS)
+    return [
+        writer
+        for writer in WRITERS
+        if writer.storage_format.version in (storage_formats or []) or writer.name in (stores or [])
+    ]
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -459,6 +525,13 @@ def main(argv: list[str] | None = None) -> None:
         choices=sorted(STORAGE_FORMATS),
         help="storage format version to generate (repeatable; default: all)",
     )
+    parser.add_argument(
+        "--store",
+        action="append",
+        choices=[writer.name for writer in WRITERS],
+        metavar="NAME",
+        help="store to generate, e.g. storage-format-0.4_spatialdata-0.6.0 (repeatable; default: all)",
+    )
     parser.add_argument("--relock", action="store_true", help="re-resolve requirements.txt even if it already exists")
     parser.add_argument(
         "--missing-only", action="store_true", help="generate only the stores whose zip does not exist yet"
@@ -468,18 +541,36 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="only export the descriptions of the reference objects and rewrite index.json",
     )
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="regenerate the selected stores from their committed locks in a temporary folder and compare their "
+        "sha256 with index.json; writes nothing",
+    )
+    parser.add_argument(
+        "--keep", type=Path, metavar="DIR", help="with --verify: copy regenerated zips that differ to this folder"
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="also log the commands that are run")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(message)s")
-    if args.export_md_only and (args.storage_format or args.relock or args.missing_only):
+    if args.export_md_only and (args.storage_format or args.store or args.relock or args.missing_only or args.verify):
         parser.error("--export-md-only takes no other option")
+    if args.verify and (args.relock or args.missing_only):
+        parser.error("--verify uses the committed locks and stores: no --relock or --missing-only")
+    if args.keep is not None and not args.verify:
+        parser.error("--keep needs --verify")
+    writers = selected_writers(args.storage_format, args.store)
+
+    if args.verify:
+        problems = [problem for writer in writers for problem in verify(writer, keep=args.keep)]
+        if problems:
+            raise SystemExit("regenerated stores differ from the committed ones:\n" + "\n".join(problems))
+        logger.info("%d stores regenerated identically", len(writers))
+        return
 
     export_descriptions()
     if not args.export_md_only:
-        selected = set(args.storage_format or STORAGE_FORMATS)
-        for writer in WRITERS:
-            if writer.storage_format.version not in selected:
-                continue
+        for writer in writers:
             if args.missing_only and writer.archive.is_file():
                 logger.info("[%s] exists, skipped", writer.name)
                 continue

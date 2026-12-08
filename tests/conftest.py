@@ -50,15 +50,26 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--run-network", action="store_true", default=False, help="run tests marked 'network' (e.g. dataset downloads)"
     )
+    parser.addoption(
+        "--run-reference-regeneration",
+        action="store_true",
+        default=False,
+        help="run tests marked 'reference_regeneration' (regenerate reference stores; slow, needs uv and PyPI)",
+    )
+
+
+# marker -> the option that runs the tests carrying it
+_OPT_IN_MARKERS = {"network": "--run-network", "reference_regeneration": "--run-reference-regeneration"}
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    if config.getoption("--run-network"):
-        return
-    skip_network = pytest.mark.skip(reason="need --run-network option to run")
-    for item in items:
-        if "network" in item.keywords:
-            item.add_marker(skip_network)
+    for marker, option in _OPT_IN_MARKERS.items():
+        if config.getoption(option):
+            continue
+        skip = pytest.mark.skip(reason=f"need {option} option to run")
+        for item in items:
+            if marker in item.keywords:
+                item.add_marker(skip)
 
 
 def _fast_deepcopy_sdata(sd: SpatialData) -> SpatialData:

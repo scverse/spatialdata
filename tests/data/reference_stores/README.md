@@ -128,8 +128,15 @@ is already published can't be replaced (see above): fix it under a new writer in
 
    Commit the new store folder (zip and `requirements.txt`), `index.json` and any changed
    description, and push. In review, check that only new files were added: the diff of
-   `index.json` adds entries and changes none of a published zip or `requirements.txt`. The tests
-   check that the store reads back as the reference object and matches `index.json`.
+   `index.json` adds entries and changes none of a published zip or `requirements.txt`. On the
+   pull request:
+
+   - the tests check that the store reads back as the reference object and matches `index.json`;
+   - the "Reference stores reproducible" workflow regenerates every store from its committed lock
+     on Linux, macOS and Windows and checks that it is byte for byte the committed one, so the
+     store was written by the environment in its `requirements.txt`;
+   - the "Reference stores mirror" workflow checks that no published zip or `requirements.txt`
+     changed.
 3. After the merge into `main`, publish: trigger the `upload_reference_stores` DAG in
    [spatialdata-integration-testing](https://github.com/scverse/spatialdata-integration-testing).
    It uploads the files `index.json` lists, and only those not published yet.
@@ -141,7 +148,12 @@ python tools/reference_stores/generate.py --missing-only        # only stores no
 python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
 python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
 python tools/reference_stores/generate.py --export-md-only      # only the descriptions and index.json
+python tools/reference_stores/generate.py --verify --store storage-format-0.4_spatialdata-0.6.0
+                                                                # regenerate in a temporary folder and
+                                                                # compare with index.json; writes nothing
 ```
+
+The tests run the same check with `pytest --run-reference-regeneration -k regenerates`.
 
 The script reuses an existing `requirements.txt`, installs exactly that environment with the
 writer's Python version, writes the store with `write.py`, checks the recorded versions against the

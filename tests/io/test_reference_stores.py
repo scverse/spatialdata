@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import sys
 import zipfile
 from collections.abc import Callable
@@ -171,3 +172,17 @@ def test_every_data_model_has_a_reference_object() -> None:
     assert set(DATA_MODELS.values()) == modules
     for storage_format in _generate.STORAGE_FORMATS.values():
         assert storage_format.object_module.is_file(), storage_format
+
+
+@pytest.mark.reference_regeneration
+@pytest.mark.parametrize("writer", _generate.WRITERS, ids=lambda writer: writer.name)
+def test_store_regenerates_identically(writer: Any) -> None:
+    """Regenerate the store from its committed lock: the zip must be byte for byte the committed one.
+
+    Shows that the committed store was written by the committed environment, on this platform too.
+    The "Reference stores reproducible" workflow runs this per store on Linux, macOS and Windows.
+    """
+    if shutil.which("uv") is None:
+        pytest.skip("needs uv")
+    problems = _generate.verify(writer)
+    assert not problems, "\n".join(problems)

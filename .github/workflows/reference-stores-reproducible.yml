@@ -1,0 +1,82 @@
+name: Reference stores reproducible
+
+# Regenerates each reference store from its committed lock (requirements.txt) on Linux, macOS and
+# Windows, and checks that the zip is byte for byte the committed one (its sha256 in index.json). This
+# shows that a committed store was written by its committed environment, and that writing it doesn't
+# depend on the platform. Runs on pull requests that change a store, its lock, the generator or a
+# reference object; monthly, to notice when the locks can no longer be installed; and on demand.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/data/reference_stores/**/*.zip
+      - tests/data/reference_stores/**/requirements.txt
+      - tools/reference_stores/generate.py
+      - tools/reference_stores/write.py
+      - src/spatialdata/datasets/reference/**
+      - .github/workflows/reference-stores-reproducible.yml
+  schedule:
+    - cron: "0 5 8 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stores:
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    outputs:
+      names: ${{ steps.names.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: List the stores
+        id: names
+        run: |
+          names=$(uv run --no-project --python 3.12 python -c 'import json, sys; sys.path.insert(0, "tools/reference_stores"); import generate; print(json.dumps([w.name for w in generate.WRITERS]))')
+          echo "names=${names}" | tee -a "$GITHUB_OUTPUT"
+
+  regenerate:
+    needs: stores
+    name: ${{ matrix.store }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        store: ${{ fromJSON(needs.stores.outputs.names) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Regenerate and compare
+        shell: bash
+        env:
+          STORE: ${{ matrix.store }}
+        run: |
+          uv run --no-project --python 3.12 python tools/reference_stores/generate.py \
+            --verify --store "$STORE" --keep "$RUNNER_TEMP/regenerated" --verbose
+      - name: Upload the regenerated zip
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.store }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/regenerated
+          if-no-files-found: ignore
+          retention-days: 14
