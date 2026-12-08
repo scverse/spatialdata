@@ -295,14 +295,16 @@ def check_store(store: Path, writer: Writer) -> list[str]:
 
 
 def zip_store(store: Path, destination: Path) -> int:
-    """Zip ``store`` reproducibly, with paths relative to the store root. Return the file count."""
+    """Zip ``store`` reproducibly, uncompressed, with paths relative to the store root. Return the file count."""
     files = sorted(p for p in store.rglob("*") if p.is_file())
     with zipfile.ZipFile(destination, "w") as archive:
         for path in files:
             info = zipfile.ZipInfo(path.relative_to(store).as_posix(), date_time=ZIP_DATE_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
+            # Stored, not deflated: deflate's output can change with the zlib build, stored bytes
+            # can't. The stores are small, and their chunks are compressed by Zarr already.
+            info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o644 << 16
-            archive.writestr(info, path.read_bytes(), compresslevel=9)
+            archive.writestr(info, path.read_bytes())
     return len(files)
 
 
