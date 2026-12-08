@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from copy import copy  # Should probably go up at the top
 from itertools import chain
 from typing import Any
@@ -90,7 +90,7 @@ def concatenate(
     obs_names_make_unique: bool = True,
     modify_tables_inplace: bool = False,
     merge_coordinate_systems_on_name: bool = False,
-    attrs_merge: (StrategiesLiteral | Callable[[Collection[Mapping[Any, Any]]], Mapping[Any, Any]] | None) = None,
+    attrs_merge: (StrategiesLiteral | Callable[[list[dict[Any, Any]]], dict[Any, Any]] | None) = None,
     **kwargs: Any,
 ) -> SpatialData:
     """
@@ -206,7 +206,7 @@ def concatenate(
                 else:
                     merged_tables[k] = v
 
-    resolved_attrs_merge = resolve_merge_strategy(attrs_merge)
+    resolved_attrs_merge = attrs_merge if callable(attrs_merge) else resolve_merge_strategy(attrs_merge)
     attrs = resolved_attrs_merge([sdata.attrs for sdata in sdatas])
 
     sdata = SpatialData(

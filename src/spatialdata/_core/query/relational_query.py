@@ -1211,7 +1211,7 @@ def get_values(
                         stacklevel=2,
                     )
                 n_columns = data_values.shape[1]
-                assert n_columns is not None  # array-API arrays (typed in obsm since anndata 0.14) allow unknown sizes
+                assert n_columns is not None  # array-API shapes may contain None (anndata 0.14)
                 for i in range(n_columns):
                     data[key + f"_{i}"] = data_values[:, i]
             df = pd.DataFrame(data)
