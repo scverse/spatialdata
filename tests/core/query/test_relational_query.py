@@ -5,10 +5,12 @@ import warnings
 from dataclasses import dataclass, field
 
 import annsel as an
+import dask.array as da
 import numpy as np
 import pandas as pd
 import pytest
 from anndata import AnnData
+from dask.delayed import delayed
 from geopandas import GeoDataFrame
 from shapely.geometry import Point
 
@@ -891,6 +893,14 @@ def test_get_values_obsm(adata_labels: AnnData):
 
     values = get_values(value_key="tensor", element=adata_labels, return_obsm_as_is=True)
     assert isinstance(values, np.ndarray)
+
+    # A lazy array whose column count is unknown (shape (n_obs, nan)); nothing is ever computed.
+    n_obs = adata_labels.n_obs
+    adata_labels.obsm["unknown_n_cols"] = da.from_delayed(
+        delayed(np.zeros)((n_obs, 2)), shape=(n_obs, np.nan), dtype=float
+    )
+    with pytest.raises(ValueError, match="number of columns is unknown"):
+        get_values(value_key="unknown_n_cols", element=adata_labels)
 
 
 def test_get_values_table(sdata_blobs):
