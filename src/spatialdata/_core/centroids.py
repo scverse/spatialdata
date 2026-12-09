@@ -121,6 +121,8 @@ def _points_from_centroids(df: pd.DataFrame, e: SpatialElement, coordinate_syste
     # sort=False keeps extra columns on the rows of their coordinates for unsorted indices with repeats
     points = PointsModel.parse(dd.from_pandas(df, npartitions=1, sort=False), transformations={coordinate_system: t})
     transformed: DaskDataFrame = transform(points, to_coordinate_system=coordinate_system)
+    # TODO: workaround for transform() moving the coordinates to the end; remove once
+    #  https://github.com/scverse/spatialdata/issues/1360 is fixed
     if has_area:  # coordinates first, as without return_area
         transformed = transformed[[c for c in transformed.columns if c != "area"] + ["area"]]
     return transformed
