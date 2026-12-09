@@ -5,6 +5,7 @@
 
 .. autofunction:: get_model
 .. autofunction:: validate_element
+.. autofunction:: get_table_keys
 .. autodata:: SpatialElement
 .. autofunction:: get_axes_names
 .. autofunction:: get_spatial_axes
