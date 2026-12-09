@@ -154,7 +154,7 @@ envs.test-anndata-pandas.extra-dependencies = [ "zarr>=3" ]
 envs.test-anndata-pandas.scripts.test = [ "pip list|grep anndata && pip list|grep pandas && pytest {args}" ]
 envs.test-anndata-pandas.scripts.test-all = [ "pip list|grep anndata && pip list|grep pandas && pytest ." ]
 envs.test-anndata-pandas.scripts.test-readwrite = [
-  "pip list|grep anndata && pip list|grep pandas && pytest tests/io/test_readwrite.py"
+  "pip list|grep anndata && pip list|grep pandas && pytest tests/io/test_readwrite.py",
 ]
 envs.test-anndata-pandas.matrix = [
   { anndata-pandas = [
@@ -253,7 +253,7 @@ lint.per-file-ignores."src/spatialdata/transformations/ngff/*.py" = [
   "RET505",
   "RET506",
   "UP006",
-  "UP007"
+  "UP007",
 ]
 lint.per-file-ignores."src/spatialdata/transformations/operations.py" = [
   "B024",
@@ -265,7 +265,7 @@ lint.per-file-ignores."src/spatialdata/transformations/operations.py" = [
   "RET506",
   "T201",
   "UP006",
-  "UP007"
+  "UP007",
 ]
 lint.per-file-ignores."src/spatialdata/transformations/transformations.py" = [
   "B024",
@@ -275,7 +275,7 @@ lint.per-file-ignores."src/spatialdata/transformations/transformations.py" = [
   "RET504",
   "T201",
   "UP006",
-  "UP007"
+  "UP007",
 ]
 lint.per-file-ignores."tests/*" = [ "B024", "D", "PT" ]
 lint.per-file-ignores."tests/conftest.py" = [ "E402" ]
