@@ -106,7 +106,13 @@ def test_read_reference_store(reference_store: tuple[str, Path]) -> None:
     if accepted.normalize is not None:
         accepted.normalize(expected)
         accepted.normalize(sdata)
-    assert_spatial_data_objects_are_identical(expected, sdata, **accepted.kwargs)
+    try:
+        assert_spatial_data_objects_are_identical(expected, sdata, **accepted.kwargs)
+    except AssertionError as error:
+        raise AssertionError(
+            f"{name} differs from its reference object. If the reference module was changed (only before a store "
+            f"is published), regenerate the stores: python {GENERATOR.relative_to(REPOSITORY).as_posix()}"
+        ) from error
 
 
 @pytest.mark.parametrize("selection", [("images",), ("labels", "points"), ("shapes", "tables")])
@@ -146,12 +152,19 @@ def test_manifest_is_up_to_date() -> None:
     assert (_generate.STORES / _generate.MANIFEST).read_text(encoding="utf-8") == _generate.dump_manifest(committed)
 
 
+def _is_local_leftover(relative: Path) -> bool:
+    """Files git ignores here and nothing publishes: caches and hidden files (e.g. ``.DS_Store``)."""
+    return any(part == "__pycache__" or part.startswith(".") for part in relative.parts)
+
+
 def test_manifest_lists_every_file() -> None:
     listed = set(json.loads((_generate.STORES / _generate.MANIFEST).read_text(encoding="utf-8"))["files"])
     on_disk = {
-        path.relative_to(_generate.STORES).as_posix()
+        relative.as_posix()
         for path in _generate.STORES.rglob("*")
-        if path.is_file() and path.name not in {_generate.MANIFEST, ".DS_Store"}
+        if path.is_file()
+        and (relative := path.relative_to(_generate.STORES)).as_posix() != _generate.MANIFEST
+        and not _is_local_leftover(relative)
     }
     assert on_disk == listed, f"not in manifest.json: {sorted(on_disk - listed)}; missing: {sorted(listed - on_disk)}"
 
