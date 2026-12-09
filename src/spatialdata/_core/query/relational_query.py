@@ -56,6 +56,8 @@ def get_element_annotators(sdata: SpatialData, element_name: str) -> set[str]:
     for name, table in sdata.tables.items():
         if table.uns.get(TableModel.ATTRS_KEY):
             regions, _, _ = get_table_keys(table)
+            if isinstance(regions, str):
+                regions = [regions]
             if element_name in regions:
                 table_names.add(name)
     return table_names
@@ -1069,8 +1071,10 @@ def _locate_value(
         table = sdata.tables.get(table_name) if table_name is not None else None
         if table is not None:
             # check if the table is annotating the element
-            region = table.uns[TableModel.ATTRS_KEY][TableModel.REGION_KEY]
-            if element_name in region:
+            regions, _, _ = get_table_keys(table)
+            if isinstance(regions, str):
+                regions = [regions]
+            if element_name in regions:
                 # check if the value_key is in the table
                 origins = _get_table_origins(element=table, value_key=value_key, origins=origins)
 
