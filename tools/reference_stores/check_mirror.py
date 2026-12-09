@@ -2,11 +2,11 @@
 
 The committed ``tests/data/reference_stores/`` folder is the source of truth; the copy at
 ``generate.PUBLIC_URL`` is a mirror, uploaded from spatialdata-integration-testing. This script
-downloads the published ``index.json`` and every file the committed ``index.json`` lists, and
+downloads the published ``manifest.json`` and every file the committed ``manifest.json`` lists, and
 reports what is missing or differs. The "Reference stores mirror" workflow runs it twice a month.
 
 With ``--published-unchanged``, it checks only that the committed folder keeps every published
-zip and ``requirements.txt`` unchanged, from the published ``index.json``. New, not yet published
+zip and ``requirements.txt`` unchanged, from the published ``manifest.json``. New, not yet published
 files are fine. The workflow runs this on pull requests, which can add stores but must not change
 published ones.
 
@@ -50,16 +50,16 @@ def fetch(url: str) -> bytes | None:
 def compare(url: str) -> list[str]:
     """Return the differences between the mirror at ``url`` and the committed folder."""
     url = url.rstrip("/") + "/"
-    local_index_bytes = (generate.STORES / generate.INDEX).read_bytes()
-    local_files: dict[str, dict[str, object]] = json.loads(local_index_bytes)["files"]
+    local_manifest_bytes = (generate.STORES / generate.MANIFEST).read_bytes()
+    local_files: dict[str, dict[str, object]] = json.loads(local_manifest_bytes)["files"]
     problems: list[str] = []
 
-    remote_index_bytes = fetch(url + generate.INDEX)
-    if remote_index_bytes is None:
-        problems.append(f"`{generate.INDEX}` is not published")
-    elif remote_index_bytes != local_index_bytes:
-        remote_files: dict[str, object] = json.loads(remote_index_bytes).get("files", {})
-        problems.append(f"`{generate.INDEX}` differs from the committed one")
+    remote_manifest_bytes = fetch(url + generate.MANIFEST)
+    if remote_manifest_bytes is None:
+        problems.append(f"`{generate.MANIFEST}` is not published")
+    elif remote_manifest_bytes != local_manifest_bytes:
+        remote_files: dict[str, object] = json.loads(remote_manifest_bytes).get("files", {})
+        problems.append(f"`{generate.MANIFEST}` differs from the committed one")
         problems += [
             f"`{path}` is published but no longer committed"
             for path in sorted(remote_files.keys() - local_files.keys())
@@ -82,11 +82,11 @@ def is_write_once(path: str) -> bool:
 
 def compare_published(url: str) -> list[str]:
     """Return the published write-once files that the committed folder changes or no longer has."""
-    remote_index_bytes = fetch(url.rstrip("/") + "/" + generate.INDEX)
-    if remote_index_bytes is None:
+    remote_manifest_bytes = fetch(url.rstrip("/") + "/" + generate.MANIFEST)
+    if remote_manifest_bytes is None:
         return []  # nothing published yet
-    remote_files: dict[str, dict[str, object]] = json.loads(remote_index_bytes).get("files", {})
-    local_files: dict[str, dict[str, object]] = json.loads((generate.STORES / generate.INDEX).read_bytes())["files"]
+    remote_files: dict[str, dict[str, object]] = json.loads(remote_manifest_bytes).get("files", {})
+    local_files: dict[str, dict[str, object]] = json.loads((generate.STORES / generate.MANIFEST).read_bytes())["files"]
     problems = []
     for path, entry in sorted(remote_files.items()):
         if not is_write_once(path):

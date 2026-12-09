@@ -2,7 +2,7 @@
 
 The stores in ``tests/data/reference_stores`` were written by released spatialdata versions (see
 the README there), so these tests check that the current reader still reads them, independently of
-the current writer. The other tests check that the folder matches its manifest, ``index.json``, and
+the current writer. The other tests check that the folder matches its manifest, ``manifest.json``, and
 that each reference object's exported description matches its module.
 """
 
@@ -130,30 +130,30 @@ def test_reference_object_unknown_data_model() -> None:
 _REFRESH = f"python {GENERATOR.relative_to(REPOSITORY).as_posix()} --export-md-only"
 
 
-def test_index_is_up_to_date() -> None:
-    committed = json.loads((_generate.STORES / _generate.INDEX).read_text(encoding="utf-8"))
-    current = _generate.build_index()
+def test_manifest_is_up_to_date() -> None:
+    committed = json.loads((_generate.STORES / _generate.MANIFEST).read_text(encoding="utf-8"))
+    current = _generate.build_manifest()
     changed = sorted(
         path
         for path in committed["files"].keys() | current["files"].keys()
         if committed["files"].get(path) != current["files"].get(path)
     )
     assert not changed, (
-        f"files differ from index.json: {changed}. Published zips and requirements.txt files must not change; "
+        f"files differ from manifest.json: {changed}. Published zips and requirements.txt files must not change; "
         f"after editing README.md, LICENSE or a description, run `{_REFRESH}`."
     )
-    assert committed == current, f"index.json is out of date; run `{_REFRESH}`."
-    assert (_generate.STORES / _generate.INDEX).read_text(encoding="utf-8") == _generate.dump_index(committed)
+    assert committed == current, f"manifest.json is out of date; run `{_REFRESH}`."
+    assert (_generate.STORES / _generate.MANIFEST).read_text(encoding="utf-8") == _generate.dump_manifest(committed)
 
 
-def test_index_lists_every_file() -> None:
-    listed = set(json.loads((_generate.STORES / _generate.INDEX).read_text(encoding="utf-8"))["files"])
+def test_manifest_lists_every_file() -> None:
+    listed = set(json.loads((_generate.STORES / _generate.MANIFEST).read_text(encoding="utf-8"))["files"])
     on_disk = {
         path.relative_to(_generate.STORES).as_posix()
         for path in _generate.STORES.rglob("*")
-        if path.is_file() and path.name not in {_generate.INDEX, ".DS_Store"}
+        if path.is_file() and path.name not in {_generate.MANIFEST, ".DS_Store"}
     }
-    assert on_disk == listed, f"not in index.json: {sorted(on_disk - listed)}; missing: {sorted(listed - on_disk)}"
+    assert on_disk == listed, f"not in manifest.json: {sorted(on_disk - listed)}; missing: {sorted(listed - on_disk)}"
 
 
 @pytest.mark.parametrize(

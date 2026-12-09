@@ -13,7 +13,7 @@ Usage, from the repository root (needs ``uv`` and access to PyPI, except ``--exp
     python tools/reference_stores/generate.py --missing-only        # only stores not committed yet
     python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
     python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
-    python tools/reference_stores/generate.py --export-md-only      # only the descriptions and index.json
+    python tools/reference_stores/generate.py --export-md-only      # only the descriptions and manifest.json
     python tools/reference_stores/generate.py --verify --store storage-format-0.4_spatialdata-0.6.0
                                                                     # regenerate, compare, write nothing
 
@@ -32,7 +32,7 @@ For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the scr
 
 Every run also exports the description of each reference object, from the ``# %% [markdown]``
 blocks of its module, to ``object_description_data_model_<MAJOR>_<MINOR>.md``, and then rewrites
-the manifest, ``index.json``: every published file with its sha256, and what each store holds.
+the manifest, ``manifest.json``: every published file with its sha256, and what each store holds.
 
 This script uses only the standard library, so it runs with any Python >= 3.12.
 """
@@ -63,7 +63,7 @@ REFERENCE_MODULES = REPOSITORY / "src" / "spatialdata" / "datasets" / "reference
 SPEC_URL = "https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions"
 PUBLIC_URL = "https://exampledata.scverse.org/spatialdata/reference_stores/"  # mirror of STORES
 SOURCE_URL = "https://github.com/scverse/spatialdata/blob/main/"  # where descriptions link to modules
-INDEX = "index.json"
+MANIFEST = "manifest.json"  # every published file with its sha256, and what each store holds
 EXCLUDE_NEWER_DAYS = 3  # resolve dependencies as of this many days after the release's upload
 ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)  # earliest date zip supports; keeps archives reproducible
 ELEMENT_TYPES = ("images", "labels", "points", "shapes", "tables")
@@ -320,8 +320,8 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def build_index() -> dict[str, Any]:
-    """Return the manifest of the files in ``STORES``, as ``index.json`` holds it.
+def build_manifest() -> dict[str, Any]:
+    """Return the manifest of the files in ``STORES``, as ``manifest.json`` holds it.
 
     Lists the stores whose zip exists; the files are the ones published, in a fixed order.
     """
@@ -363,15 +363,15 @@ def build_index() -> dict[str, Any]:
     }
 
 
-def dump_index(index: dict[str, Any]) -> str:
-    """Serialize the manifest as ``index.json`` stores it."""
-    return json.dumps(index, indent=2) + "\n"
+def dump_manifest(manifest: dict[str, Any]) -> str:
+    """Serialize the manifest as ``manifest.json`` stores it."""
+    return json.dumps(manifest, indent=2) + "\n"
 
 
-def write_index() -> None:
-    """Rewrite ``index.json`` from the files in ``STORES``."""
-    (STORES / INDEX).write_text(dump_index(build_index()), encoding="utf-8", newline="\n")
-    logger.info("wrote %s", (STORES / INDEX).relative_to(REPOSITORY).as_posix())
+def write_manifest() -> None:
+    """Rewrite ``manifest.json`` from the files in ``STORES``."""
+    (STORES / MANIFEST).write_text(dump_manifest(build_manifest()), encoding="utf-8", newline="\n")
+    logger.info("wrote %s", (STORES / MANIFEST).relative_to(REPOSITORY).as_posix())
 
 
 # --------------------------------------------------------------------------------------------
@@ -473,15 +473,15 @@ def diff_zips(committed: Path, regenerated: Path, limit: int = 20) -> list[str]:
 
 
 def verify(writer: Writer, keep: Path | None = None) -> list[str]:
-    """Regenerate the store from its committed lock and compare its sha256 with ``index.json``.
+    """Regenerate the store from its committed lock and compare its sha256 with ``manifest.json``.
 
     Writes nothing in the repository. Returns the differences; with ``keep``, a differing regenerated
     zip is copied there for inspection.
     """
     key = writer.archive.relative_to(STORES).as_posix()
-    expected = json.loads((STORES / INDEX).read_text(encoding="utf-8"))["files"].get(key, {}).get("sha256")
+    expected = json.loads((STORES / MANIFEST).read_text(encoding="utf-8"))["files"].get(key, {}).get("sha256")
     if expected is None:
-        return [f"{key}: not in {INDEX}"]
+        return [f"{key}: not in {MANIFEST}"]
     if not (writer.folder / "requirements.txt").is_file():
         return [f"{writer.name}/requirements.txt: not committed"]
     with tempfile.TemporaryDirectory() as tmp:
@@ -491,7 +491,7 @@ def verify(writer: Writer, keep: Path | None = None) -> list[str]:
         if actual == expected:
             logger.info("[%s] regenerated identically: sha256 %s", writer.name, actual)
             return []
-        problems = [f"{key}: regenerated with sha256 {actual}, {INDEX} has {expected}"]
+        problems = [f"{key}: regenerated with sha256 {actual}, {MANIFEST} has {expected}"]
         problems += [f"  {difference}" for difference in diff_zips(writer.archive, regenerated)]
         if keep is not None:
             keep.mkdir(parents=True, exist_ok=True)
@@ -533,13 +533,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--export-md-only",
         action="store_true",
-        help="only export the descriptions of the reference objects and rewrite index.json",
+        help="only export the descriptions of the reference objects and rewrite manifest.json",
     )
     parser.add_argument(
         "--verify",
         action="store_true",
         help="regenerate the selected stores from their committed locks in a temporary folder and compare their "
-        "sha256 with index.json; writes nothing",
+        "sha256 with manifest.json; writes nothing",
     )
     parser.add_argument(
         "--keep", type=Path, metavar="DIR", help="with --verify: copy regenerated zips that differ to this folder"
@@ -569,7 +569,7 @@ def main(argv: list[str] | None = None) -> None:
                 logger.info("[%s] exists, skipped", writer.name)
                 continue
             generate(writer, relock=args.relock)
-    write_index()
+    write_manifest()
 
 
 if __name__ == "__main__":

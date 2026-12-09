@@ -30,7 +30,7 @@ in the specification.
 reference_stores/
 ├── README.md                                  # this file
 ├── LICENSE                                    # BSD-3-Clause, as spatialdata
-├── index.json                                 # manifest: every file with its sha256, and each store
+├── manifest.json                              # every file with its sha256, and each store
 ├── object_description_data_model_1_0.md       # the reference object of data model 1.0
 └── storage-format-0.4_spatialdata-0.6.0/
     ├── requirements.txt                       # the writer's environment, for every platform
@@ -43,7 +43,7 @@ reference_stores/
 - **`requirements.txt`** pins the writer's environment: the spatialdata release and every
   dependency, resolved with `uv pip compile --universal` for the writer's Python version, from
   packages uploaded up to three days after the release. Its header records the exact command.
-- **`index.json`** lists, per store, its storage format, data model, spatialdata release and Python
+- **`manifest.json`** lists, per store, its storage format, data model, spatialdata release and Python
   version, and, per file, its sha256 and size.
 
 ## The reference object
@@ -71,20 +71,20 @@ description, and the stores of the storage formats that encode it.
 
 ## Downloading and verifying
 
-Download `index.json` and the files you need from
+Download `manifest.json` and the files you need from
 <https://exampledata.scverse.org/spatialdata/reference_stores/>, and compare each file's sha256
-with the one in `index.json`:
+with the one in `manifest.json`:
 
 ```bash
 base=https://exampledata.scverse.org/spatialdata/reference_stores
 name=storage-format-0.4_spatialdata-0.6.0
-curl -fsSO "$base/index.json"
+curl -fsSO "$base/manifest.json"
 curl -fsSO "$base/$name/$name.zarr.zip"
-sha256sum "$name.zarr.zip"   # equal to index.json's files["<name>/<name>.zarr.zip"].sha256
+sha256sum "$name.zarr.zip"   # equal to manifest.json's files["<name>/<name>.zarr.zip"].sha256
 ```
 
 Published zips and `requirements.txt` files are never replaced: a store that turns out to be wrong
-is fixed under a new name. `README.md`, `index.json` and the object descriptions may be updated.
+is fixed under a new name. `README.md`, `manifest.json` and the object descriptions may be updated.
 
 ## License
 
@@ -98,7 +98,7 @@ store written by an older release still reads the same.
 
 `tests/io/test_reference_stores.py` can: it reads every store with the current code and compares
 the result with the reference object of the store's data model. The tests also check every file
-against `index.json`, and the exported description against its module.
+against `manifest.json`, and the exported description against its module.
 
 ## Regenerating
 
@@ -120,12 +120,12 @@ is already published can't be replaced (see above): fix it under a new writer in
    python tools/reference_stores/generate.py --missing-only
    ```
 
-   Commit the new store folder (zip and `requirements.txt`), `index.json` and any changed
+   Commit the new store folder (zip and `requirements.txt`), `manifest.json` and any changed
    description, and push. In review, check that only new files were added: the diff of
-   `index.json` adds entries and changes none of a published zip or `requirements.txt`. On the
+   `manifest.json` adds entries and changes none of a published zip or `requirements.txt`. On the
    pull request:
 
-   - the tests check that the store reads back as the reference object and matches `index.json`;
+   - the tests check that the store reads back as the reference object and matches `manifest.json`;
    - the "Reference stores reproducible" workflow regenerates every store from its committed lock
      on Linux, macOS and Windows and checks that it is byte for byte the committed one, so the
      store was written by the environment in its `requirements.txt`;
@@ -133,7 +133,7 @@ is already published can't be replaced (see above): fix it under a new writer in
      changed.
 3. After the merge into `main`, publish: trigger the `upload_reference_stores` DAG in
    [spatialdata-integration-testing](https://github.com/scverse/spatialdata-integration-testing).
-   It uploads the files `index.json` lists, and only those not published yet.
+   It uploads the files `manifest.json` lists, and only those not published yet.
 
 All options, from the repository root:
 
@@ -141,10 +141,10 @@ All options, from the repository root:
 python tools/reference_stores/generate.py --missing-only        # only stores not committed yet
 python tools/reference_stores/generate.py --storage-format 0.4  # one storage format
 python tools/reference_stores/generate.py --relock              # also re-resolve requirements.txt
-python tools/reference_stores/generate.py --export-md-only      # only the descriptions and index.json
+python tools/reference_stores/generate.py --export-md-only      # only the descriptions and manifest.json
 python tools/reference_stores/generate.py --verify --store storage-format-0.4_spatialdata-0.6.0
                                                                 # regenerate in a temporary folder and
-                                                                # compare with index.json; writes nothing
+                                                                # compare with manifest.json; writes nothing
 ```
 
 The tests run the same check with `pytest --run-reference-regeneration -k regenerates`.
@@ -152,7 +152,7 @@ The tests run the same check with `pytest --run-reference-regeneration -k regene
 The script reuses an existing `requirements.txt`, installs exactly that environment with the
 writer's Python version, writes the store with `write.py`, checks the recorded versions against the
 specification, and zips the store. It stops if the versions differ. Every run then re-exports the
-descriptions and rewrites `index.json`.
+descriptions and rewrites `manifest.json`.
 
 Each writer runs on the Python of its release date: Python 3.12 if the release's CI tested it,
 otherwise the newest minor version it tested, at the last patch release published on or before the
@@ -164,7 +164,7 @@ had it and some old dependencies import `pkg_resources` without declaring it.
 
 ### Editing this folder
 
-`index.json` holds the sha256 of this README, the license and the descriptions too. After editing
+`manifest.json` holds the sha256 of this README, the license and the descriptions too. After editing
 any of them, or a description's Markdown blocks in its module, run
 `python tools/reference_stores/generate.py --export-md-only` and commit the result. Pre-commit's
 formatters skip this folder, so they don't change files after their sum is recorded.
@@ -175,7 +175,7 @@ formatters skip this folder, so they don't change files after their sum is recor
   model 1.0, with its description. Frozen. It must run with spatialdata 0.1.0 and later and with
   `main`, so it uses only public APIs that exist in all of them.
 - `tools/reference_stores/generate.py`: resolves, writes, checks and zips the stores, exports the
-  descriptions and writes `index.json`; standard library only. It keeps the only copy of the
+  descriptions and writes `manifest.json`; standard library only. It keeps the only copy of the
   specification's storage format versions in this repository, to check every written store
   against them; update it when the specification changes.
 - `tools/reference_stores/write.py`: runs inside a writer's environment and writes one store.

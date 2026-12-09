@@ -1,7 +1,7 @@
 name: Reference stores reproducible
 
 # Regenerates each reference store from its committed lock (requirements.txt) on Linux, macOS and
-# Windows, and checks that the zip is byte for byte the committed one (its sha256 in index.json). This
+# Windows, and checks that the zip is byte for byte the committed one (its sha256 in manifest.json). This
 # shows that a committed store was written by its committed environment, and that writing it doesn't
 # depend on the platform. Runs on pull requests that change a store, its lock, the generator or a
 # reference object; monthly, to notice when the locks can no longer be installed; and on demand.
