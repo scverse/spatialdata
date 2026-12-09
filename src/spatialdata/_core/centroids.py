@@ -11,7 +11,11 @@ from geopandas import GeoDataFrame
 from shapely import MultiPolygon, Point, Polygon
 from xarray import DataArray, DataTree
 
-from spatialdata._core._labels_chunk_stats import compute_label_chunk_stats
+from spatialdata._core._labels_chunk_stats import (
+    compute_label_chunk_stats,
+    labels_coordinate_values,
+    regular_grid,
+)
 from spatialdata._core.operations.transform import transform
 from spatialdata.models import get_axes_names
 from spatialdata.models._utils import SpatialElement
@@ -77,7 +81,10 @@ def get_centroids(
     For :class:`~shapely.MultiPolygon` geometries, the centroid is the geometric (area-weighted) centroid computed by
     ``geopandas`` (``GeoDataFrame.centroid``), i.e. sub-polygons contribute in proportion to their area. For
     multiscale labels, centroids and sizes are computed on the full-resolution ``scale0`` level. Labels are processed
-    chunk by chunk, so memory use is bounded by about one chunk per dask worker rather than the whole array.
+    chunk by chunk, without loading the whole array: for segmentation-like labels, memory stays near one chunk per
+    dask worker (it grows with the number of distinct labels per chunk). A label centroid is the mean of its pixels'
+    coordinate values, i.e. of the pixel centres: pixel ``i`` spans ``[i, i + 1)``, so a one-pixel label at the
+    origin has its centroid at ``0.5`` along each axis.
     """
     raise ValueError(f"The object type {type(e)} is not supported.")
 
@@ -86,35 +93,26 @@ def _get_centroids_for_labels(xdata: xr.DataArray) -> tuple[pd.DataFrame, np.nda
     """
     Compute centroids and pixel (voxel) counts for all labels in a DataArray, chunk by chunk.
 
-    Works for any number of spatial dimensions (2D and 3D labels). Only one chunk per dask worker is held in memory;
-    see :func:`~spatialdata._core._labels_chunk_stats.compute_label_chunk_stats`.
+    Works for any number of spatial dimensions (2D and 3D labels). The centroids are means of the pixels' coordinate
+    values (pixel centres; ``i + 0.5`` along a dimension without coordinate values). See
+    :func:`~spatialdata._core._labels_chunk_stats.compute_label_chunk_stats`.
     """
     axes = [str(ax) for ax in xdata.dims]
-    stats = compute_label_chunk_stats(xdata.data, axes, second_moments=False, bbox=False)
-    per_label = stats.per_label(return_background=True)
-
-    data: dict[str, np.ndarray] = {}
-    for ax in axes:
-        # index-frame centroid (pixel i spans [i, i + 1)) -> the element's coordinate values (pixel centres)
-        c0, step = _regular_coords(xdata, ax)
-        data[ax] = c0 + step * (per_label[f"centroid_{ax}"].to_numpy() - 0.5)
+    values = labels_coordinate_values(xdata)
+    grid = regular_grid(values)
+    if grid is None:  # e.g. after a fancy isel: average the actual coordinate values
+        per_label = compute_label_chunk_stats(
+            xdata.data, axes, second_moments=False, bbox=False, coords=values
+        ).per_label(return_background=True)
+        data = {ax: per_label[f"centroid_{ax}"].to_numpy() for ax in axes}
+    else:
+        per_label = compute_label_chunk_stats(xdata.data, axes, second_moments=False, bbox=False).per_label(
+            return_background=True
+        )
+        offset, step = grid
+        # index-frame centroid (pixel i spans [i, i + 1)) -> coordinate values: pixel i sits at offset + step * i
+        data = {ax: offset[j] + step[j] * (per_label[f"centroid_{ax}"].to_numpy() - 0.5) for j, ax in enumerate(axes)}
     return pd.DataFrame(data, index=per_label.index.to_numpy()), per_label["count"].to_numpy()
-
-
-def _regular_coords(xdata: xr.DataArray, ax: str) -> tuple[float, float]:
-    """Offset and step of the (regularly spaced) coordinate values of ``xdata`` along ``ax``.
-
-    Pixel ``i`` has coordinate value ``offset + step * i``; without coordinate values, the pixel centre ``i + 0.5``.
-    """
-    if ax not in xdata.coords:
-        return 0.5, 1.0
-    values = xdata[ax].to_numpy().astype(float)
-    if len(values) == 1:
-        return float(values[0]), 1.0
-    step = float(values[1] - values[0])
-    if not np.allclose(np.diff(values), step):
-        raise ValueError(f"The coordinate values of the labels along {ax!r} are not regularly spaced.")
-    return float(values[0]), step
 
 
 def _points_from_centroids(df: pd.DataFrame, e: SpatialElement, coordinate_system: str) -> DaskDataFrame:

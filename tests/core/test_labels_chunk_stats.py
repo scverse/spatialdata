@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dask.array as da
 import numpy as np
+import pandas as pd
 import pytest
 from skimage.measure import regionprops
 
@@ -50,7 +51,7 @@ def _reference(lab: np.ndarray):
 def test_chunk_stats_match_regionprops(shape, chunks, offset):
     lab = _blob_labels(shape, n_labels=25, offset=offset)
     dims = ("z", "y", "x")[-len(shape) :]
-    stats = compute_label_chunk_stats(da.from_array(lab, chunks=chunks), dims)
+    stats = compute_label_chunk_stats(da.from_array(lab, chunks=chunks), dims, merge_small_chunks=False)
     assert stats.n_chunks == int(np.prod([len(c) for c in da.from_array(lab, chunks=chunks).chunks]))
     df = stats.per_label(return_background=False)
     ref = _reference(lab)
@@ -69,7 +70,7 @@ def test_chunk_stats_match_regionprops(shape, chunks, offset):
 def test_chunk_stats_rows_are_per_chunk():
     lab = np.zeros((4, 6), dtype=np.int32)
     lab[1:3, 2:5] = 7  # spans the chunk border at x = 3
-    stats = compute_label_chunk_stats(da.from_array(lab, chunks=(4, 3)), ("y", "x"))
+    stats = compute_label_chunk_stats(da.from_array(lab, chunks=(4, 3)), ("y", "x"), merge_small_chunks=False)
     assert stats.chunk_offsets.tolist() == [0, 2, 4]
     assert stats.label.tolist() == [0, 7, 0, 7]
     assert stats.count.tolist() == [10, 2, 8, 4]
@@ -111,7 +112,9 @@ def test_chunk_stats_large_coordinates_are_precise():
 def test_chunk_stats_noise_and_empty():
     # worst case for the run-length encoding: every run is a single pixel
     lab = RNG.integers(0, 50, (33, 41)).astype(np.int16)
-    df = compute_label_chunk_stats(da.from_array(lab, chunks=(10, 12)), ("y", "x")).per_label()
+    df = compute_label_chunk_stats(
+        da.from_array(lab, chunks=(10, 12)), ("y", "x"), merge_small_chunks=False
+    ).per_label()
     ref = _reference(lab)
     assert df["count"].sum() == lab.size
     for k in [1, 17, 49]:
@@ -121,3 +124,133 @@ def test_chunk_stats_noise_and_empty():
 
     empty = compute_label_chunk_stats(np.zeros((0, 5), dtype=np.uint8), ("y", "x"))
     assert len(empty.per_label()) == 0
+
+
+# --- regressions from the review of #1338 ---
+
+
+def test_uint64_ids_above_2_53_stay_distinct():
+    big = np.uint64(2**53)
+    lab = np.array([[big + 1, big + 1, big + 2], [big + 3, big + 2, 0]], dtype=np.uint64)
+    df = compute_label_chunk_stats(da.from_array(lab, chunks=(1, 2)), ("y", "x"), merge_small_chunks=False).per_label()
+    assert df.index.dtype == np.uint64
+    assert df.index.tolist() == [0, 2**53 + 1, 2**53 + 2, 2**53 + 3]
+    assert df["count"].tolist() == [1, 2, 2, 1]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "values"),
+    [(np.bool_, [False, True]), (np.int8, [-1, 0, 127]), (np.int16, [-1, 0, 32767]), (np.int8, [-128, 127])],
+)
+def test_small_and_bool_dtypes(dtype, values):
+    # large enough (one run per pixel) for the bincount path, where values - vmin used to wrap in the label dtype
+    lab = np.resize(np.array(values, dtype=dtype), (100, 101))
+    df = compute_label_chunk_stats(da.from_array(lab, chunks=-1), ("y", "x")).per_label()
+    uniq, counts = np.unique(lab, return_counts=True)
+    assert df.index.tolist() == uniq.tolist()
+    assert df["count"].tolist() == counts.tolist()
+
+
+def test_negative_labels_drop_only_background():
+    lab = np.array([[-2, -1, 0, 1]], dtype=np.int32)
+    df = compute_label_chunk_stats(lab, ("y", "x")).per_label(return_background=False)
+    assert df.index.tolist() == [-2, -1, 1]
+
+
+def test_coords_positions_average_the_coordinate_values():
+    lab = _blob_labels((20, 30), n_labels=6)
+    coords = [np.sort(RNG.random(20)) * 100, np.cumsum(RNG.random(30))]  # irregular
+    stats = compute_label_chunk_stats(
+        da.from_array(lab, chunks=(7, 8)), ("y", "x"), coords=coords, merge_small_chunks=False
+    )
+    df = stats.per_label()
+    yy, xx = np.meshgrid(*coords, indexing="ij")
+    for k in [0, 3, 6]:
+        mask = lab == k
+        assert df.loc[k, "centroid_y"] == pytest.approx(yy[mask].mean(), rel=1e-12)
+        assert df.loc[k, "centroid_x"] == pytest.approx(xx[mask].mean(), rel=1e-12)
+        assert df.loc[k, "cov_y_x"] == pytest.approx(np.cov(yy[mask], xx[mask], bias=True)[0, 1], rel=1e-9, abs=1e-9)
+
+
+@pytest.mark.parametrize("shape", [(0, 5), (4, 0), (0, 0)])
+def test_zero_length_axis(shape):
+    stats = compute_label_chunk_stats(da.zeros(shape, dtype=np.uint16, chunks=2), ("y", "x"))
+    assert len(stats.per_label()) == 0
+
+
+def test_many_chunks_single_graph_layer(monkeypatch):
+    # one map_blocks layer instead of one delayed per chunk: the graph does not grow by a layer per chunk
+    layers = []
+    original = da.Array.compute
+
+    def compute(self, **kwargs):
+        layers.append(len(self.dask.layers))
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(da.Array, "compute", compute)
+    lab = _blob_labels((64, 64), n_labels=20)
+    ref = compute_label_chunk_stats(lab, ("y", "x")).per_label()
+    for merge in (False, True):
+        layers.clear()
+        stats = compute_label_chunk_stats(da.from_array(lab, chunks=4), ("y", "x"), merge_small_chunks=merge)
+        assert layers and max(layers) <= 3  # input, (merge-rechunk), map_blocks
+        assert stats.n_chunks == (1 if merge else 256)  # merging small chunks into tasks of ~1M pixels
+        pd.testing.assert_frame_equal(stats.per_label(), ref)
+
+
+def test_workspace_is_bounded_for_short_runs():
+    # every pixel its own run: the per-run temporaries must not scale with the chunk
+    import tracemalloc
+
+    from spatialdata._core._labels_chunk_stats import _block_stats
+
+    block = RNG.integers(0, 200, (2048, 2048)).astype(np.uint8)  # 4 MB, ~4M runs
+    pos = [np.arange(s, dtype=np.int64) for s in block.shape]
+    tracemalloc.start()
+    _block_stats(block, pos, second_moments=True, bbox=True)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 80e6  # was ~600 MB with whole-chunk run arrays
+
+
+def test_second_moments_do_not_overflow_for_huge_labels():
+    # a 80 000 x 80 000 background in four 40 000^2 chunks (built from closed-form sums, nothing allocated)
+    from spatialdata._core._labels_chunk_stats import LabelChunkStats
+
+    w = 40_000
+    s1 = w * w * (w - 1) // 2  # Σu over a w x w chunk
+    s2 = w * (w - 1) * w * (2 * w - 1) // 6  # Σu²
+    sxy = (w * (w - 1) // 2) ** 2  # Σu·v
+    stats = LabelChunkStats(
+        dims=("y", "x"),
+        chunks=((w, w), (w, w)),
+        chunk_offsets=np.arange(5),
+        label=np.zeros(4, np.uint32),
+        count=np.full(4, w * w, np.int64),
+        sum=np.full((4, 2), s1, np.int64),
+        sum2=np.tile(np.array([s2, sxy, s2], np.int64), (4, 1)),
+        bbox_min=np.zeros((4, 2), np.int64),
+        bbox_max=np.full((4, 2), w, np.int64),
+    )
+    row = stats.per_label().loc[0]
+    n = 2 * w
+    assert row["count"] == n * n
+    assert row["centroid_x"] == pytest.approx(n / 2)
+    assert row["cov_x_x"] == pytest.approx((n * n - 1) / 12, rel=1e-12)
+    assert row["cov_y_x"] == pytest.approx(0, abs=1e-3)
+
+
+def test_chunks_too_large_for_int64_moments_are_split(monkeypatch):
+    import spatialdata._core._labels_chunk_stats as m
+
+    monkeypatch.setattr(m, "_INT64_MOMENT_LIMIT", 1000)
+    lab = _blob_labels((30, 40), n_labels=5)
+    stats = compute_label_chunk_stats(da.from_array(lab, chunks=-1), ("y", "x"))
+    assert stats.n_chunks > 1
+    ref = compute_label_chunk_stats(da.from_array(lab, chunks=(7, 9)), ("y", "x")).per_label()
+    pd.testing.assert_frame_equal(stats.per_label(), ref)
+
+
+def test_stats_compare_by_identity():
+    stats = compute_label_chunk_stats(np.zeros((2, 2), np.uint8), ("y", "x"))
+    assert stats == stats and stats != compute_label_chunk_stats(np.zeros((2, 2), np.uint8), ("y", "x"))
