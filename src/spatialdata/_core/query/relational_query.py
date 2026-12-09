@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from enum import Enum, member
 from functools import partial, singledispatch
-from typing import Any, Literal
+from typing import Any, Literal, SupportsIndex
 
 import dask.array as da
 import numpy as np
@@ -1210,8 +1210,19 @@ def get_values(
                         UserWarning,
                         stacklevel=2,
                     )
-                for i in range(data_values.shape[1]):
+                n_columns = data_values.shape[1]
+                if not isinstance(n_columns, SupportsIndex):
+                    raise ValueError(
+                        f"Cannot split `obsm[{key!r}]` into per-feature columns ({key}_0, {key}_1, ...): "
+                        f"its number of columns is unknown (shape {data_values.shape}, "
+                        f"type {type(data_values).__name__}). Load it into memory as a NumPy array first."
+                    )
+                for i in range(n_columns):
                     data[key + f"_{i}"] = data_values[:, i]
+                # TODO: This assumes `data_values[:, i]` works, which holds for NumPy but not for
+                # all obsm types (e.g. DataFrame or sparse matrices fail here). A cleaner fix is
+                # to use the Array API: `xp = array_namespace(data_values)` and iterate over
+                # `xp.unstack(data_values, axis=1)`, which rejects unsupported types for us.
             df = pd.DataFrame(data)
         df.index = obs[instance_key]
         return df

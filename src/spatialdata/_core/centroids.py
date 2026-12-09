@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from functools import singledispatch
 
+import dask.dataframe as dd
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -31,14 +32,13 @@ def _validate_coordinate_system(e: SpatialElement, coordinate_system: str) -> No
         )
 
 
-def _area_scale_factor(e: SpatialElement, coordinate_system: str) -> float:
+def _area_scale_factor(e: SpatialElement, coordinate_system: str, axes: tuple[str, ...]) -> float:
     """Factor by which areas (2D) or volumes (3D) of ``e`` scale when mapped into ``coordinate_system``.
 
     For an affine map, every area/volume scales by ``|det|`` of its linear part, regardless of position.
     """
     t = get_transformation(e, coordinate_system)
     assert isinstance(t, BaseTransformation)
-    axes = get_axes_names(e)
     matrix = t.to_affine_matrix(input_axes=axes, output_axes=axes)
     return float(abs(np.linalg.det(matrix[:-1, :-1])))
 
@@ -122,12 +122,21 @@ def _points_from_centroids(df: pd.DataFrame, e: SpatialElement, coordinate_syste
 
     An ``area`` column, if present, holds intrinsic sizes and is scaled into ``coordinate_system`` as well.
     """
-    if "area" in df.columns:
-        df = df.assign(area=df["area"] * _area_scale_factor(e, coordinate_system))
+    # the area is measured in the plane (or volume) of the centroids, so only their axes count, e.g. not the z of
+    # shapes that carry a `z` column
+    axes = tuple(ax for ax in ("x", "y", "z") if ax in df.columns)
+    has_area = "area" in df.columns
+    if has_area:
+        df = df.assign(area=df["area"] * _area_scale_factor(e, coordinate_system, axes))
     t = get_transformation(e, coordinate_system)
     assert isinstance(t, BaseTransformation)
-    points = PointsModel.parse(df, transformations={coordinate_system: t})
+    # sort=False keeps extra columns on the rows of their coordinates for unsorted indices with repeats
+    points = PointsModel.parse(dd.from_pandas(df, npartitions=1, sort=False), transformations={coordinate_system: t})
     transformed: DaskDataFrame = transform(points, to_coordinate_system=coordinate_system)
+    # TODO: workaround for transform() moving the coordinates to the end; remove once
+    #  https://github.com/scverse/spatialdata/issues/1360 is fixed
+    if has_area:  # coordinates first, as without return_area
+        transformed = transformed[[c for c in transformed.columns if c != "area"] + ["area"]]
     return transformed
 
 
