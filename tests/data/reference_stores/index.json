@@ -77,16 +77,16 @@
   },
   "files": {
     "README.md": {
-      "sha256": "16fdca45c1993b5331ce13f2873cd416dcdb738c1c277c868af02d6b89099634",
-      "size": 10902
+      "sha256": "e6a678be4a885ba14b02aecd350110dc9ad0d22252345dcd300843fe2a9dc0aa",
+      "size": 10789
     },
     "LICENSE": {
       "sha256": "2563dd4724e36bba8c895acadc25155bd45351894b97b26148abae10a80b4752",
       "size": 1517
     },
     "object_description_data_model_1_0.md": {
-      "sha256": "c6f7a2d2e8d9e401d6fe1b0b8984e5e1b977ed18450e9c618b870cad4cee4332",
-      "size": 6789
+      "sha256": "ea6afce2b9ac76ddac1abc619b4ad60e536faa4bb2c1370562d78eb008b5efe7",
+      "size": 8229
     },
     "storage-format-0.1_spatialdata-0.1.0/requirements.txt": {
       "sha256": "087b32db670175d612513547d978e77c301daf4a0f4eb0290699378671bbb24d",

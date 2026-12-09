@@ -62,6 +62,7 @@ STORES = REPOSITORY / "tests" / "data" / "reference_stores"
 REFERENCE_MODULES = REPOSITORY / "src" / "spatialdata" / "datasets" / "reference"
 SPEC_URL = "https://spatialdata-spec.scverse.org/storage-format-versions.html#storage-versions"
 PUBLIC_URL = "https://exampledata.scverse.org/spatialdata/reference_stores/"  # mirror of STORES
+SOURCE_URL = "https://github.com/scverse/spatialdata/blob/main/"  # where descriptions link to modules
 INDEX = "index.json"
 EXCLUDE_NEWER_DAYS = 3  # resolve dependencies as of this many days after the release's upload
 ZIP_DATE_TIME = (1980, 1, 1, 0, 0, 0)  # earliest date zip supports; keeps archives reproducible
@@ -195,32 +196,25 @@ def description_path(module: Path) -> Path:
 
 
 def export_description(module: Path) -> str:
-    """Return the module's description as Markdown: its percent-format cells, from the first one.
+    """Return the module's description as Markdown: its percent-format Markdown cells.
 
-    Markdown cells (``# %% [markdown]``) lose their comment prefix; code cells (``# %%``) become
-    fenced Python blocks. What comes before the first cell (the PEP 723 block, the docstring) is
-    left out. This follows jupytext's percent format closely enough for these modules, without
-    depending on jupytext.
+    Markdown cells (``# %% [markdown]``) lose their comment prefix; code cells (``# %%``) and what
+    comes before the first cell (the PEP 723 block, the docstring) are left out: the Markdown
+    describes the object completely. A link to the module ends the description. This follows
+    jupytext's percent format closely enough for these modules, without depending on jupytext.
     """
     cells: list[tuple[str, list[str]]] = []
     for number, line in enumerate(module.read_text(encoding="utf-8").splitlines(), start=1):
         if _CELL.match(line):
             cells.append(("markdown" if line.strip() == _MARKDOWN_CELL else "code", []))
-        elif cells:
-            kind, lines = cells[-1]
-            if kind == "markdown" and line.strip():
-                if not (line == "#" or line.startswith("# ")):
-                    raise ValueError(f"{module}:{number}: a Markdown cell holds only `#` comment lines: {line!r}")
-                line = line[2:]
-            elif kind == "markdown":
-                line = ""
-            lines.append(line.rstrip())
+        elif cells and cells[-1][0] == "markdown":
+            if line.strip() and not (line == "#" or line.startswith("# ")):
+                raise ValueError(f"{module}:{number}: a Markdown cell holds only `#` comment lines: {line!r}")
+            cells[-1][1].append(line[2:].rstrip())
     relative = module.relative_to(REPOSITORY).as_posix()
     parts = [f"<!-- Exported from {relative} by tools/reference_stores/generate.py --export-md-only. Do not edit. -->"]
-    for kind, lines in cells:
-        text = "\n".join(lines).strip("\n")
-        if text:
-            parts.append(text if kind == "markdown" else f"```python\n{text}\n```")
+    parts += [text for kind, lines in cells if kind == "markdown" and (text := "\n".join(lines).strip("\n"))]
+    parts.append(f"The code that builds this object: [`{relative}`]({SOURCE_URL}{relative}).")
     return "\n\n".join(parts) + "\n"
 
 

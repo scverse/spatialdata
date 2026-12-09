@@ -48,29 +48,23 @@ reference_stores/
 
 ## The reference object
 
-`object_description_data_model_1_0.md` describes the object every store here holds, element by
-element, with the code that builds it. In Python, it is `spatialdata.datasets.reference_object("1.0")`.
-In short:
+`object_description_data_model_1_0.md` describes the object every store here holds, completely:
+each element's values, and the coordinate systems. In Python, it is
+`spatialdata.datasets.reference_object("1.0")`.
 
-```
-SpatialData object
-├── Images
-│     └── 'image_multiscale': DataTree[cyx] (3, 16, 16), (3, 8, 8)
-├── Labels
-│     └── 'labels_single_scale': DataArray[yx] (16, 16)
-├── Points
-│     └── 'points': DataFrame with shape: (<Delayed>, 4) (2D points)
-├── Shapes
-│     ├── 'circles': GeoDataFrame shape: (2, 2) (2D shapes)
-│     └── 'polygons': GeoDataFrame shape: (2, 1) (2D shapes)
-└── Tables
-      └── 'table': AnnData (2, 3)
-with coordinate systems:
-    ▸ 'aligned', with elements:
-        image_multiscale (Images), circles (Shapes)
-    ▸ 'global', with elements:
-        image_multiscale (Images), labels_single_scale (Labels), points (Points), circles (Shapes), polygons (Shapes)
-```
+All elements are derived from the Shepp–Logan phantom (Shepp and Logan, 1974), ten ellipses that
+model a head section:
+
+- images `image_multiscale`: the phantom, 3 channels, 64 × 64 pixels, `uint8`, with a level
+  downscaled by 2;
+- labels `labels_single_scale`: two of the ellipses, 64 × 64 pixels, `uint8`;
+- points `points`: the centres of three ellipses;
+- shapes `circles`: two circular ellipses; `polygons`: the skull (a polygon with a hole), and a
+  multipolygon of two bounding boxes;
+- tables `table`: annotates the circles.
+
+Every element is in the coordinate systems `global` (pixel units) and `scaled_as_in_paper` (the
+paper's units).
 
 The object is frozen. A new data model version gets a new reference object, with its own
 description, and the stores of the storage formats that encode it.

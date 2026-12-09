@@ -8,8 +8,10 @@ that each reference object's exported description matches its module.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
+import re
 import shutil
 import sys
 import zipfile
@@ -163,6 +165,28 @@ def test_description_is_exported(module: Path) -> None:
     assert exported.read_text(encoding="utf-8") == _generate.export_description(module), (
         f"{exported.name} differs from the Markdown blocks of {module.name}; run `{_REFRESH}`."
     )
+
+
+def test_description_table_matches_ellipses() -> None:
+    """The phantom's table in the description of data model 1.0 holds the values the code uses."""
+    module = _generate.REFERENCE_MODULES / "object_data_model_1_0.py"
+    # ELLIPSES is a plain literal: read it without importing the module.
+    (ellipses,) = (
+        ast.literal_eval(node.value)
+        for node in ast.parse(module.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == ["ELLIPSES"]
+    )
+    rows = [
+        [cell.strip() for cell in line.strip("|").split("|")]
+        for line in _generate.description_path(module).read_text(encoding="utf-8").splitlines()
+        if re.match(r"^\| [a-j] \|", line)
+    ]
+    table = [
+        (cells[0], *map(float, cells[1:7]), tuple(int(cell) for cell in cells[7:10]))
+        for cells in rows
+        if len(cells) == 11
+    ]
+    assert table == list(ellipses)
 
 
 def test_every_data_model_has_a_reference_object() -> None:

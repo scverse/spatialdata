@@ -2,166 +2,174 @@
 
 # Reference object for data model 1.0
 
-Every reference store that encodes data model 1.0 holds this object: storage format versions
-0.1, 0.2, 0.3 and 0.4. It is a reference object *for* data model 1.0, not the whole data model:
-it holds one small element of each type, limited to what every one of those storage formats can
-store. For the data model itself, see the
-[specification text of data model 1.0](https://spatialdata-spec.scverse.org/data-model/1.0/data-model.html)
+Every reference store of a storage format that encodes data model 1.0 holds this object:
+storage format versions 0.1, 0.2, 0.3 and 0.4. It is a reference object *for* data model 1.0,
+not the whole data model: it has one small element of each type, and uses only what every one of
+those storage formats can store. For the data model itself, see the
+[specification of data model 1.0](https://spatialdata-spec.scverse.org/data-model/1.0/data-model.html)
 (tag [`data-model-1.0.1`](https://github.com/scverse/spatialdata-spec/tree/data-model-1.0.1)).
 
-A reader of the stores can compare what it reads with the values below. The object is frozen:
-a new data model version gets a new reference object, and the stores of this one stay as they
-are.
+A reader can compare what it reads from a store with the values described here. They are frozen:
+a new data model version gets a new reference object.
 
-The object is built with the Python package `spatialdata`, as
-`spatialdata.datasets.reference_object("1.0")`. The code below is the code that builds it.
+In Python, the object is `spatialdata.datasets.reference_object("1.0")`.
 
-It uses two coordinate systems: `global`, which every element is in, and `aligned`, which only
-the image and the circles are in, with a transformation other than the identity.
+## The Shepp–Logan phantom
 
-```python
-from typing import Any
+All elements are derived from the Shepp–Logan phantom, a model of a section through a human head
+made of ten ellipses, from Table I of L. A. Shepp and B. F. Logan, "The Fourier Reconstruction of
+a Head Section", *IEEE Transactions on Nuclear Science* 21(3), 21–43 (June 1974). See also
+[Wikipedia](https://en.wikipedia.org/wiki/Shepp%E2%80%93Logan_phantom), which shows it.
 
-import geopandas as gpd
-import numpy as np
-import pandas as pd
-from anndata import AnnData
-from shapely.geometry import MultiPolygon, Point, Polygon
+The table below is derived from the paper's Table I, with these modifications:
 
-from spatialdata import SpatialData
-from spatialdata.models import Image2DModel, Labels2DModel, PointsModel, ShapesModel, TableModel
-from spatialdata.transformations import Identity, Scale, Translation
-```
+- y and the angle are negated, so that y increases downward, as in images. The phantom then looks
+  as it is usually shown: the larger ellipse d on the left, e at the top, h, i and j at the
+  bottom. The angle turns from the x axis toward the y axis.
+- The semi-axes are named by the axis they lie along before rotation (the paper's "major" and
+  "minor" axes).
+- The columns R, G and B are added: each ellipse's contribution to the three channels of the
+  image.
+- The column "used for" is added: the element that, besides the image, is derived from the
+  ellipse.
+
+Positions and lengths are in the paper's units: the phantom lies within the square from -1 to 1
+in x and y.
+
+| ellipse | centre x | centre y | semi-axis x | semi-axis y | angle (degrees) | grey level | R | G | B | used for |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a | 0 | 0 | 0.69 | 0.92 | 0 | 2 | 255 | 255 | 255 | shapes `polygons`: skull, outside |
+| b | 0 | 0.0184 | 0.6624 | 0.874 | 0 | -0.98 | -205 | -205 | -205 | shapes `polygons`: skull, hole |
+| c | 0.22 | 0 | 0.11 | 0.31 | 18 | -0.02 | -50 | 0 | 0 | labels: label 1 |
+| d | -0.22 | 0 | 0.16 | 0.41 | -18 | -0.02 | -50 | 0 | 0 | labels: label 2 |
+| e | 0 | -0.35 | 0.21 | 0.25 | 0 | 0.01 | 100 | 0 | 0 | shapes `polygons`: bounding box |
+| f | 0 | -0.1 | 0.046 | 0.046 | 0 | 0.01 | 0 | 100 | 0 | shapes `circles`, table |
+| g | 0 | 0.1 | 0.046 | 0.046 | 0 | 0.01 | 0 | 100 | 0 | shapes `circles`, table |
+| h | -0.08 | 0.605 | 0.046 | 0.023 | 0 | 0.01 | 0 | 0 | 100 | points; shapes `polygons`: bounding box |
+| i | 0 | 0.605 | 0.023 | 0.023 | 0 | 0.01 | 0 | 0 | 100 | points; shapes `polygons`: bounding box |
+| j | 0.06 | 0.605 | 0.023 | 0.046 | 0 | 0.01 | 0 | 0 | 100 | points; shapes `polygons`: bounding box |
+
+The grey levels are the paper's; the image uses the R, G and B columns instead.
+
+## Pixels and coordinate systems
+
+The image and the labels are 64 × 64 pixels. The pixel in column *x_index* and row *y_index*
+(both counted from 0, rows from the top) has its centre at
+
+- x = -1 + (*x_index* + 0.5) / 32
+- y = -1 + (*y_index* + 0.5) / 32
+
+in the paper's units. So the top-left pixel is centred at (-0.984375, -0.984375), and the
+bottom-right one at (0.984375, 0.984375). A pixel belongs to an ellipse when its centre lies
+inside the ellipse or on its boundary.
+
+Every element is in two coordinate systems, in which all elements line up:
+
+- `global`: pixel units. The image and the labels are in it as they are (identity). The points
+  and the shapes are translated by +1 in x and y, then scaled by 32.
+- `scaled_as_in_paper`: the paper's units, with y downward. The points and the shapes are in it as
+  they are (identity): their coordinates are in the paper's units. The image and the labels are
+  scaled by 1/32, then translated by -1 in x and y.
 
 ## Image `image_multiscale`
 
-A 2D image with three channels (`r`, `g`, `b`) of 16 × 16 pixels and one downscaled level of
-8 × 8 pixels, so readers are tested on a multiscale image. The values count up over all pixels
-and wrap around as `uint8`, so each channel holds `0` to `255` in row-major order, the same in
-all three channels: a transposed or shifted read changes the values, a swapped channel order
-does not.
+The phantom as an image with three channels, `r`, `g` and `b`, of 64 × 64 pixels, as `uint8`. In
+each channel, a pixel's value is the sum of that channel's column (R, G or B) over the ellipses
+the pixel belongs to, and 0 outside all of them. This gives these colours (R, G, B):
 
-The transformation to `aligned` is a scale over all of the image's axes, including `c`: writers
-store a scale over `("y", "x")` that way, and read it back that way.
+- outside the phantom: (0, 0, 0)
+- skull (inside a, outside b): (255, 255, 255)
+- inside b only: (50, 50, 50)
+- inside c or d: (0, 50, 50)
+- inside e: (150, 50, 50)
+- inside f or g: (50, 150, 50)
+- inside h, i or j: (50, 50, 150)
+- where ellipses overlap, their contributions add up: (100, 50, 50) where d and e overlap, and
+  (150, 150, 50) where e and f overlap.
 
-```python
-def _image() -> Any:
-    return Image2DModel.parse(
-        np.arange(3 * 16 * 16, dtype=np.uint8).reshape(3, 16, 16),
-        dims=("c", "y", "x"),
-        c_coords=["r", "g", "b"],
-        scale_factors=[2],
-        # Over all of the image's axes, as writers store it: a Scale over ("y", "x") is written,
-        # and read back, as Scale([1.0, 2.0, 2.0], axes=("c", "y", "x")).
-        transformations={"global": Identity(), "aligned": Scale([1.0, 2.0, 2.0], axes=("c", "y", "x"))},
-    )
-```
+The image is multiscale: it also has a level downscaled by 2, of 32 × 32 pixels, computed by
+spatialdata when the store was written.
+
+Coordinate systems: `global` (identity) and `scaled_as_in_paper` (scale by 1/32, then translate
+by -1), as above.
 
 ## Labels `labels_single_scale`
 
-A 2D label image of 16 × 16 pixels at a single scale, as `uint8`, with background `0` and two
-square labels, `1` (4 × 4 pixels) and `2` (6 × 6 pixels).
+A label image of 64 × 64 pixels at a single scale, as `uint8`: 1 for the pixels that belong to
+ellipse c, 2 for those that belong to ellipse d, and 0 (background) elsewhere. Ellipses c and d
+don't overlap.
 
-```python
-def _labels() -> Any:
-    labels_array = np.zeros((16, 16), dtype=np.uint8)
-    labels_array[2:6, 2:6] = 1
-    labels_array[8:14, 9:15] = 2
-    return Labels2DModel.parse(labels_array, dims=("y", "x"), transformations={"global": Identity()})
-```
+Coordinate systems: as the image.
 
 ## Points `points`
 
-Five 2D points with a feature column (`gene`) and an instance column (`cell_id`), both declared
-in the element's metadata.
+Three 2D points, the centres of ellipses h, i and j, in this order:
 
-```python
-def _points() -> Any:
-    return PointsModel.parse(
-        np.array([[1.0, 1.0], [2.5, 3.0], [4.0, 8.5], [12.0, 2.0], [15.0, 15.0]]),
-        annotation=pd.DataFrame({"gene": ["a", "b", "a", "c", "b"], "cell_id": [0, 0, 1, 1, 1]}),
-        feature_key="gene",
-        instance_key="cell_id",
-        transformations={"global": Identity()},
-    )
-```
+| x | y | `shape` | `ellipse_index` |
+|---|---|---|---|
+| -0.08 | 0.605 | ellipse | 7 |
+| 0 | 0.605 | circle | 8 |
+| 0.06 | 0.605 | ellipse | 9 |
+
+`shape` is the feature column (categorical): "circle" when the ellipse's semi-axes are equal.
+`ellipse_index` is the instance column: the ellipse's row in the phantom's table, counted from 0.
+Both are declared in the element's metadata.
+
+Coordinate systems: `global` (translate by +1, then scale by 32) and `scaled_as_in_paper`
+(identity), as above.
 
 ## Shapes `circles`
 
-Two circles, as points with a `radius` column. The `geometry` column comes first: storage
-format 0.1 stores geometry and radius as separate arrays, and readers rebuild the columns in the
-order `("geometry", "radius")`. The table below annotates these circles.
+Two circles: ellipses f and g, in this order, as points with a radius.
 
-The transformation to `aligned` is a translation.
+| index | x | y | radius |
+|---|---|---|---|
+| 0 | 0 | -0.1 | 0.046 |
+| 1 | 0 | 0.1 | 0.046 |
 
-```python
-def _circles() -> gpd.GeoDataFrame:
-    # Geometry first: storage format 0.1 stores geometry and radius as separate arrays, and readers
-    # rebuild the columns in the order ("geometry", "radius").
-    return ShapesModel.parse(
-        gpd.GeoDataFrame({"geometry": [Point(3.0, 3.0), Point(11.0, 12.0)], "radius": [1.0, 2.0]}),
-        transformations={"global": Identity(), "aligned": Translation([1.0, -1.0], axes=("x", "y"))},
-    )
-```
+The table annotates them.
+
+Coordinate systems: as the points.
 
 ## Shapes `polygons`
 
-Two multipolygons: one with a single polygon that has a hole, and one with two polygons (a square
-and a triangle). All geometries are of one type: storage format 0.1 stores shapes as ragged arrays
-of a single type, so a mix of polygons and multipolygons would be read back as multipolygons
-only.
+Two multipolygons, in this order:
 
-```python
-def _polygons() -> gpd.GeoDataFrame:
-    square = Polygon([(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)])
-    triangle = Polygon([(10.0, 0.0), (12.0, 0.0), (11.0, 2.0)])
-    polygon_with_hole = Polygon(
-        [(6.0, 6.0), (14.0, 6.0), (14.0, 14.0), (6.0, 14.0)],
-        holes=[[(8.0, 8.0), (10.0, 8.0), (10.0, 10.0), (8.0, 10.0)]],
-    )
-    # One geometry type only: storage format 0.1 stores shapes as ragged arrays of a single type, so
-    # a mix of Polygon and MultiPolygon would be read back as MultiPolygon only.
-    return ShapesModel.parse(
-        gpd.GeoDataFrame(geometry=[MultiPolygon([polygon_with_hole]), MultiPolygon([square, triangle])]),
-        transformations={"global": Identity()},
-    )
-```
+0. The skull: one polygon, with ellipse a as its outside and ellipse b as its hole. Each
+   ellipse is drawn with 64 vertices, evenly spaced in angle: vertex *k* (from 0) is at
+   x = centre x + semi-axis x · cos(2π*k*/64), y = centre y + semi-axis y · sin(2π*k*/64),
+   rounded to 6 decimal places.
+1. Two rectangles: the bounding box of ellipse e, and the bounding box of ellipses h, i and j
+   together. Each box spans centre ± semi-axes of its ellipses; its corners are listed from
+   (smallest x, smallest y), then increasing x, then increasing y:
+
+   | box | x from | x to | y from | y to |
+   |---|---|---|---|---|
+   | e | -0.21 | 0.21 | -0.6 | -0.1 |
+   | h, i, j | -0.126 | 0.083 | 0.559 | 0.651 |
+
+Both are multipolygons, although the skull has one part: storage format 0.1 stores all shapes of
+an element with one geometry type.
+
+Coordinate systems: as the points.
 
 ## Table `table`
 
-A table of two observations and three variables (`g0`, `g1`, `g2`) that annotates the shapes
-`circles`: the `region` column names the annotated element and the `instance_id` column the
-instance of each observation. It also has a categorical column, `cell_type`.
+A table that annotates the shapes `circles`: one observation per circle, with the circle's
+centre and radius as its three variables, as `float32`.
 
-```python
-def _table() -> AnnData:
-    adata = AnnData(
-        X=np.arange(6, dtype=np.float32).reshape(2, 3),
-        obs=pd.DataFrame(
-            {
-                "region": pd.Categorical(["circles", "circles"]),
-                "instance_id": [0, 1],
-                "cell_type": pd.Categorical(["a", "b"]),
-            },
-            index=["0", "1"],
-        ),
-        var=pd.DataFrame(index=["g0", "g1", "g2"]),
-    )
-    return TableModel.parse(adata, region="circles", region_key="region", instance_key="instance_id")
-```
+| observation | `region` | `instance_id` | `ellipse` | `centre_x` | `centre_y` | `radius` |
+|---|---|---|---|---|---|---|
+| "0" | circles | 0 | f | 0 | -0.1 | 0.046 |
+| "1" | circles | 1 | g | 0 | 0.1 | 0.046 |
+
+`region` (categorical) names the annotated element and `instance_id` the annotated circle (its
+index in `circles`). `ellipse` (categorical) names the phantom's ellipse. `centre_x`, `centre_y`
+and `radius` are the variables.
 
 ## The object
 
-The elements above, under these names.
+The elements above, under these names: images `image_multiscale`, labels `labels_single_scale`,
+points `points`, shapes `circles` and `polygons`, and tables `table`.
 
-```python
-def build_sdata() -> SpatialData:
-    """Build the reference object: one small element of each type, with fixed data."""
-    return SpatialData(
-        images={"image_multiscale": _image()},
-        labels={"labels_single_scale": _labels()},
-        points={"points": _points()},
-        shapes={"circles": _circles(), "polygons": _polygons()},
-        tables={"table": _table()},
-    )
-```
+The code that builds this object: [`src/spatialdata/datasets/reference/object_data_model_1_0.py`](https://github.com/scverse/spatialdata/blob/main/src/spatialdata/datasets/reference/object_data_model_1_0.py).
