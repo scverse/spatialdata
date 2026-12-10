@@ -480,6 +480,9 @@ def _(
         # Assigning a numpy array is positional (no index alignment), so the original index is preserved.
         transformed_pd[ax] = new_ax.data.flatten().compute()
 
+    # Restore original column order; dropping and reassigning axis columns appends them to the end.
+    transformed_pd = transformed_pd[list(data.columns)]
+
     # Reconstruct as a dask DataFrame via delayed partitions so that:
     # (a) row order matches the original (dd.from_pandas sorts by index, which scrambles rows for
     #     non-monotonic or duplicate indices such as those produced by multi-file parquet reads), and
