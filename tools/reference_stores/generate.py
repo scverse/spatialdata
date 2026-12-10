@@ -49,6 +49,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -323,7 +324,8 @@ def check_store(store: Path, writer: Writer) -> list[str]:
 
 def zip_store(store: Path, destination: Path) -> int:
     """Zip ``store`` reproducibly, uncompressed, with paths relative to the store root. Return the file count."""
-    files = sorted(p for p in store.rglob("*") if p.is_file())
+    # Order by the parts as written: a WindowsPath compares case-insensitively.
+    files = sorted((p for p in store.rglob("*") if p.is_file()), key=lambda p: p.relative_to(store).parts)
     with zipfile.ZipFile(destination, "w") as archive:
         for path in files:
             info = zipfile.ZipInfo(path.relative_to(store).as_posix(), date_time=ZIP_DATE_TIME)
@@ -331,6 +333,7 @@ def zip_store(store: Path, destination: Path) -> int:
             # can't. The stores are small, and their chunks are compressed by Zarr already.
             info.compress_type = zipfile.ZIP_STORED
             info.external_attr = 0o644 << 16
+            info.create_system = 3  # Unix; ZipInfo defaults to 0 (MS-DOS) on Windows
             archive.writestr(info, path.read_bytes())
     return len(files)
 
@@ -525,7 +528,7 @@ def verify(writer: Writer, keep: Path | None = None) -> list[str]:
         problems += [f"  {difference}" for difference in diff_zips(writer.archive, regenerated)]
         if keep is not None:
             keep.mkdir(parents=True, exist_ok=True)
-            regenerated.replace(keep / regenerated.name)
+            shutil.move(regenerated, keep / regenerated.name)  # not replace(): the temp folder may be on another drive
     return problems
 
 
