@@ -55,16 +55,17 @@ each element's values, and the coordinate systems. In Python, it is
 All elements are derived from the Shepp–Logan phantom (Shepp and Logan, 1974), ten ellipses that
 model a head section:
 
-- images `image_multiscale`: the phantom, 3 channels, 64 × 64 pixels, `uint8`, with a level
+- images `image_multiscale`: the phantom, 3 channels, 256 × 256 pixels, `uint8`, with a level
   downscaled by 2;
-- labels `labels_single_scale`: two of the ellipses, 64 × 64 pixels, `uint8`;
+- labels `labels_single_scale`: two of the ellipses, 256 × 256 pixels, `uint8`;
 - points `points`: the centres of three ellipses;
-- shapes `circles`: two circular ellipses; `polygons`: the skull (a polygon with a hole), and a
-  multipolygon of two bounding boxes;
+- shapes `circles`: two circular ellipses; `polygons`: the skull, a polygon with a hole;
+  `bounding_boxes`: a multipolygon of two bounding boxes;
 - tables `table`: annotates the circles.
 
-Every element is in the coordinate systems `global` (pixel units) and `scaled_as_in_paper` (the
-paper's units).
+The coordinate systems are `global` (pixel units) and `original_phantom` (the paper's units).
+Most elements are in both; `polygons` is only in `global`, and `bounding_boxes` only in
+`original_phantom`.
 
 The object is frozen. A new data model version gets a new reference object, with its own
 description, and the stores of the storage formats that encode it.
