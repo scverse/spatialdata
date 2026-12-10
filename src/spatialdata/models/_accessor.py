@@ -10,6 +10,8 @@ from dask.dataframe.extensions import (
     register_series_accessor,
 )
 
+from spatialdata.models._utils import TRANSFORM_KEY
+
 
 @register_dataframe_accessor("attrs")
 @register_series_accessor("attrs")
@@ -44,7 +46,11 @@ class AttrsAccessor(MutableMapping[str, str | dict[str, Any]]):
         return str(self._obj._attrs)
 
     def copy(self) -> Any:
-        return self._obj._attrs.copy()
+        attrs = self._obj._attrs.copy()
+        if TRANSFORM_KEY in attrs:
+            # A derived collection can add or remove coordinate systems independently.
+            attrs[TRANSFORM_KEY] = attrs[TRANSFORM_KEY].copy()
+        return attrs
 
     @property
     def data(self) -> Any:
