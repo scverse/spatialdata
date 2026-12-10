@@ -98,8 +98,55 @@ code, so they still pass if the writer and the reader change together. They cann
 store written by an older release still reads the same.
 
 `tests/io/test_reference_stores.py` can: it reads every store with the current code and compares
-the result with the reference object of the store's data model. The tests also check every file
-against `manifest.json`, and the exported description against its module.
+the result with the reference object of the store's data model.
+
+## Consistency checks
+
+The object code (`src/spatialdata/datasets/reference/object_data_model_1_0.py`), its exported
+description, the stores, their locks, `manifest.json` and the published copy are checked against
+each other:
+
+| Check | What it makes sure of | Where it runs |
+|---|---|---|
+| `test_read_reference_store`, `test_read_reference_store_selection` | every store reads back, whole and by element type, as the reference object of its data model | tests, every pull request |
+| `test_manifest_is_up_to_date` | every file has the sha256 and size `manifest.json` lists, and the manifest's store entries are current | tests, every pull request |
+| `test_manifest_lists_every_file` | no file in this folder is missing from `manifest.json` (caches and hidden files aside) | tests, every pull request |
+| `test_description_is_exported` | `object_description_data_model_1_0.md` equals the object code's Markdown blocks | tests, every pull request |
+| `test_description_table_matches_ellipses` | the phantom's table in the description holds the values the code uses (`ELLIPSES`) | tests, every pull request |
+| `test_lock_pins_object_code_requirements` | every writer's `requirements.txt` pins the packages the object code imports | tests, every pull request |
+| `test_every_data_model_has_a_reference_object` | every storage format's data model has object code, registered in `DATA_MODELS` | tests, every pull request |
+| `test_store_regenerates_identically` | each store, regenerated from its committed lock, is byte for byte the committed zip | opt-in test; "Reference stores reproducible" workflow |
+| "Reference stores reproducible" workflow | the same, per store on Linux, macOS and Windows | pull requests changing a store, a lock, the generator or the object code; monthly; on demand |
+| "Reference stores mirror" workflow, on pull requests | no published zip or `requirements.txt` is changed or removed | pull requests changing this folder |
+| "Reference stores mirror" workflow, scheduled | the published copy equals this folder; opens an issue if not | 1st and 15th of each month; on demand |
+
+To run them locally, from the repository root:
+
+```bash
+pytest tests/io/test_reference_stores.py                     # the tests run on every pull request
+pytest tests/io/test_reference_stores.py --run-reference-regeneration -k regenerates
+                                                              # regenerate every store and compare (slow;
+                                                              # needs uv and PyPI)
+python tools/reference_stores/generate.py --verify --store storage-format-0.4_spatialdata-0.6.0
+                                                              # the same for one store, without pytest
+python tools/reference_stores/check_mirror.py --published-unchanged
+                                                              # published files unchanged (needs network)
+python tools/reference_stores/check_mirror.py                # the published copy equals this folder
+```
+
+When a check fails:
+
+- After editing this README, the license or the object code's Markdown blocks: run
+  `python tools/reference_stores/generate.py --export-md-only`, which re-exports the description
+  and rewrites `manifest.json`, and commit the result.
+- A read test fails after the object code changed, which is allowed only before any store is
+  published: regenerate the stores with `python tools/reference_stores/generate.py`, keeping the
+  committed `requirements.txt` files.
+- A published zip or `requirements.txt` differs: don't replace it. Find out which copy is wrong,
+  and fix a wrong store under a new writer.
+
+Pre-commit's formatters skip this folder, and `.gitattributes` turns off line-ending conversion
+in it, so files don't change after their sum is recorded.
 
 ## Regenerating
 
@@ -111,8 +158,9 @@ is already published can't be replaced (see above): fix it under a new writer in
 
 1. In a branch, add a `Writer` to `WRITERS` in `tools/reference_stores/generate.py`. For a new
    storage format, also add its `StorageFormat`, from the specification. For a new data model
-   version, also add its module in `src/spatialdata/datasets/reference/` (copy the latest, keep
-   it standalone) and register it in `DATA_MODELS` there. The read tests now fail: the store is
+   version, also add its object code, `object_data_model_<MAJOR>_<MINOR>.py` in
+   `src/spatialdata/datasets/reference/` (copy the latest, keep it standalone), and register it in
+   `DATA_MODELS` there. The read tests now fail: the store is
    missing.
 2. Generate the missing store, from the repository root (needs [uv](https://docs.astral.sh/uv/)
    and access to PyPI):
@@ -161,18 +209,11 @@ release. Old dependencies can break on later patch releases (dask 2024.2.1 and o
 on Python 3.12.3 and later). The versions are set in `generate.py` (`Writer.python`).
 On Python 3.11 or older, each writer's environment also gets setuptools, as virtual environments
 of those Python versions had it and some old dependencies import `pkg_resources` without declaring
-it. The packages the reference module imports besides spatialdata (its PEP 723 block) come with
+it. The packages the object code imports besides spatialdata (its PEP 723 block) come with
 spatialdata; the script stops if a writer's lock doesn't pin one of them.
 
 Keep the committed `requirements.txt` files: they are the environments that wrote the stores.
 Without them, the script resolves new ones, which can differ, or fail to install.
-
-### Editing this folder
-
-`manifest.json` holds the sha256 of this README, the license and the descriptions too. After editing
-any of them, or a description's Markdown blocks in its module, run
-`python tools/reference_stores/generate.py --export-md-only` and commit the result. Pre-commit's
-formatters skip this folder, so they don't change files after their sum is recorded.
 
 ## Files
 

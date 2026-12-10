@@ -3,7 +3,7 @@
 The stores in ``tests/data/reference_stores`` were written by released spatialdata versions (see
 the README there), so these tests check that the current reader still reads them, independently of
 the current writer. The other tests check that the folder matches its manifest, ``manifest.json``, and
-that each reference object's exported description matches its module.
+that each reference object's exported description matches its object code.
 """
 
 from __future__ import annotations
@@ -110,7 +110,7 @@ def test_read_reference_store(reference_store: tuple[str, Path]) -> None:
         assert_spatial_data_objects_are_identical(expected, sdata, **accepted.kwargs)
     except AssertionError as error:
         raise AssertionError(
-            f"{name} differs from its reference object. If the reference module was changed (only before a store "
+            f"{name} differs from its reference object. If the object code was changed (only before a store "
             f"is published), regenerate the stores: python {GENERATOR.relative_to(REPOSITORY).as_posix()}"
         ) from error
 
@@ -170,28 +170,28 @@ def test_manifest_lists_every_file() -> None:
 
 
 @pytest.mark.parametrize(
-    "module", sorted(_generate.REFERENCE_MODULES.glob("object_data_model_*.py")), ids=lambda path: path.stem
+    "object_code", sorted(_generate.OBJECT_CODE_DIR.glob("object_data_model_*.py")), ids=lambda path: path.stem
 )
-def test_description_is_exported(module: Path) -> None:
-    exported = _generate.description_path(module)
+def test_description_is_exported(object_code: Path) -> None:
+    exported = _generate.description_path(object_code)
     assert exported.is_file(), f"missing {exported.name}; run `{_REFRESH}`."
-    assert exported.read_text(encoding="utf-8") == _generate.export_description(module), (
-        f"{exported.name} differs from the Markdown blocks of {module.name}; run `{_REFRESH}`."
+    assert exported.read_text(encoding="utf-8") == _generate.export_description(object_code), (
+        f"{exported.name} differs from the Markdown blocks of {object_code.name}; run `{_REFRESH}`."
     )
 
 
 def test_description_table_matches_ellipses() -> None:
     """The phantom's table in the description of data model 1.0 holds the values the code uses."""
-    module = _generate.REFERENCE_MODULES / "object_data_model_1_0.py"
-    # ELLIPSES is a plain literal: read it without importing the module.
+    object_code = _generate.OBJECT_CODE_DIR / "object_data_model_1_0.py"
+    # ELLIPSES is a plain literal: read it without importing the object code.
     (ellipses,) = (
         ast.literal_eval(node.value)
-        for node in ast.parse(module.read_text(encoding="utf-8")).body
+        for node in ast.parse(object_code.read_text(encoding="utf-8")).body
         if isinstance(node, ast.Assign) and [getattr(target, "id", None) for target in node.targets] == ["ELLIPSES"]
     )
     rows = [
         [cell.strip() for cell in line.strip("|").split("|")]
-        for line in _generate.description_path(module).read_text(encoding="utf-8").splitlines()
+        for line in _generate.description_path(object_code).read_text(encoding="utf-8").splitlines()
         if re.match(r"^\| [a-j] \|", line)
     ]
     table = [
@@ -203,18 +203,18 @@ def test_description_table_matches_ellipses() -> None:
 
 
 @pytest.mark.parametrize("writer", _generate.WRITERS, ids=lambda writer: writer.name)
-def test_lock_pins_module_requirements(writer: Any) -> None:
-    """Each writer's committed lock pins the packages its reference module imports (PEP 723 block)."""
-    assert not _generate.missing_module_requirements(writer)
+def test_lock_pins_object_code_requirements(writer: Any) -> None:
+    """Each writer's committed lock pins the packages its object code imports (PEP 723 block)."""
+    assert not _generate.missing_object_code_requirements(writer)
 
 
 def test_every_data_model_has_a_reference_object() -> None:
     from spatialdata.datasets.reference import DATA_MODELS
 
-    modules = {path.stem for path in _generate.REFERENCE_MODULES.glob("object_data_model_*.py")}
-    assert set(DATA_MODELS.values()) == modules
+    object_codes = {path.stem for path in _generate.OBJECT_CODE_DIR.glob("object_data_model_*.py")}
+    assert set(DATA_MODELS.values()) == object_codes
     for storage_format in _generate.STORAGE_FORMATS.values():
-        assert storage_format.object_module.is_file(), storage_format
+        assert storage_format.object_code.is_file(), storage_format
 
 
 @pytest.mark.reference_regeneration
