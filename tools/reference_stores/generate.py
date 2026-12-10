@@ -20,9 +20,10 @@ Usage, from the repository root (needs ``uv`` and access to PyPI, except ``--exp
 For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the script
 
 1. resolves the writer's environment into ``requirements.txt`` with ``uv pip compile --universal``,
-   using only packages uploaded up to a few days after the release (``--exclude-newer``). The
-   requirements are the release, plus the packages the reference module declares in its PEP 723
-   block. An existing ``requirements.txt`` is reused unless ``--relock`` is passed;
+   using only packages uploaded up to a few days after the release (``--exclude-newer``). An
+   existing ``requirements.txt`` is reused unless ``--relock`` is passed: the committed locks are
+   the environments that wrote the committed stores. The lock must pin every package the
+   reference module declares in its PEP 723 block, or the script stops;
 2. installs exactly that environment into a temporary virtual environment with the writer's Python
    version (``Writer.python``), and runs ``write.py`` in it to write the reference object of the
    storage format's data model (``src/spatialdata/datasets/reference/``);
@@ -143,9 +144,12 @@ class Writer:
 
     @property
     def requirements(self) -> list[str]:
-        """The requirements to resolve: the release, its reference module's imports, and its Python's venv extras."""
-        # The module's own imports, so the lock shows (``# via``) why each of them is there.
-        requirements = [f"spatialdata=={self.spatialdata}", *module_requirements(self.storage_format.object_module)]
+        """The requirements to resolve: the release, and what a virtual environment of its Python had."""
+        # Only the release: adding the reference module's own imports, even unversioned, changes the
+        # resolution (uv then prefers their newest versions and backtracks others, e.g. numba to a
+        # release that doesn't build on the writer's Python). They come with spatialdata; the lock is
+        # checked to pin them (``missing_module_requirements``).
+        requirements = [f"spatialdata=={self.spatialdata}"]
         # Before Python 3.12, ``python -m venv`` and virtualenv installed setuptools into every
         # environment, and some dependencies rely on it without declaring it (xarray-schema imports
         # ``pkg_resources``). ``uv venv`` installs nothing, so add it to the lock, dated like the rest.
@@ -188,6 +192,23 @@ def module_requirements(module: Path) -> list[str]:
     content = "".join(line[2:] if line.startswith("# ") else line[1:] for line in blocks[0]["content"].splitlines(True))
     dependencies: list[str] = tomllib.loads(content).get("dependencies", [])
     return dependencies
+
+
+def _normalized(name: str) -> str:
+    """A distribution name as PEP 503 normalizes it."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def missing_module_requirements(writer: Writer) -> list[str]:
+    """The packages the writer's reference module declares that its committed lock doesn't pin."""
+    pinned = {
+        _normalized(match.group(1))
+        for match in re.finditer(
+            r"(?m)^([A-Za-z0-9][A-Za-z0-9._-]*)==", (writer.folder / "requirements.txt").read_text()
+        )
+    }
+    declared = module_requirements(writer.storage_format.object_module)
+    return [name for name in declared if _normalized(re.split(r"[\s\[<>=!~;]", name, maxsplit=1)[0]) not in pinned]
 
 
 def description_path(module: Path) -> Path:
@@ -421,6 +442,11 @@ def write(writer: Writer, store: Path, work_dir: Path) -> None:
 
 def build_store(writer: Writer, archive: Path) -> None:
     """Write, check and zip the reference store of one writer, from its committed lock, to ``archive``."""
+    missing = missing_module_requirements(writer)
+    if missing:
+        raise SystemExit(
+            f"[{writer.name}] requirements.txt doesn't pin {', '.join(missing)}, which the reference module imports"
+        )
     with tempfile.TemporaryDirectory() as tmp:
         work_dir = Path(tmp)
         store = work_dir / "store.zarr"

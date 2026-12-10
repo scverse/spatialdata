@@ -18,7 +18,7 @@ all of them. It is loaded by file path in each writer's environment: it must not
 rest of this package, nor test helpers.
 
 The block above, in the format of PEP 723, lists the packages this module imports besides
-spatialdata. ``generate.py`` adds them to every writer's environment.
+spatialdata. They come with spatialdata; ``generate.py`` checks that every writer's lock pins them.
 
 The ``# %% [markdown]`` blocks describe the object completely, without the code: ``generate.py
 --export-md-only`` exports them to
@@ -157,7 +157,7 @@ def _raster_transformations(axes: tuple[str, ...]) -> dict[str, Any]:
         if axis != "c":
             matrix[i, i] = 1 / PIXELS_PER_UNIT
             matrix[i, -1] = -1.0
-    return {"global": Identity(), "original_phantom": Affine(matrix.tolist(), input_axes=axes, output_axes=axes)}
+    return {"global": Identity(), "original_phantom": Affine(matrix, input_axes=axes, output_axes=axes)}
 
 
 def _paper_to_pixels_sequence() -> Any:
@@ -167,7 +167,9 @@ def _paper_to_pixels_sequence() -> Any:
 
 
 def _paper_to_pixels_affine() -> Any:
-    matrix = [[PIXELS_PER_UNIT, 0.0, PIXELS_PER_UNIT], [0.0, PIXELS_PER_UNIT, PIXELS_PER_UNIT], [0.0, 0.0, 1.0]]
+    matrix = np.array(
+        [[PIXELS_PER_UNIT, 0.0, PIXELS_PER_UNIT], [0.0, PIXELS_PER_UNIT, PIXELS_PER_UNIT], [0.0, 0.0, 1.0]]
+    )
     return Affine(matrix, input_axes=("x", "y"), output_axes=("x", "y"))
 
 

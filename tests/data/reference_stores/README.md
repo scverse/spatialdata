@@ -159,9 +159,13 @@ Each writer runs on the Python of its release date: Python 3.12 if the release's
 otherwise the newest minor version it tested, at the last patch release published on or before the
 release. Old dependencies can break on later patch releases (dask 2024.2.1 and older fail to import
 on Python 3.12.3 and later). The versions are set in `generate.py` (`Writer.python`).
-Each writer's environment also gets the packages the reference module declares in its PEP 723
-block, and, on Python 3.11 or older, setuptools, as virtual environments of those Python versions
-had it and some old dependencies import `pkg_resources` without declaring it.
+On Python 3.11 or older, each writer's environment also gets setuptools, as virtual environments
+of those Python versions had it and some old dependencies import `pkg_resources` without declaring
+it. The packages the reference module imports besides spatialdata (its PEP 723 block) come with
+spatialdata; the script stops if a writer's lock doesn't pin one of them.
+
+Keep the committed `requirements.txt` files: they are the environments that wrote the stores.
+Without them, the script resolves new ones, which can differ, or fail to install.
 
 ### Editing this folder
 

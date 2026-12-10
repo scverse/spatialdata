@@ -202,6 +202,12 @@ def test_description_table_matches_ellipses() -> None:
     assert table == list(ellipses)
 
 
+@pytest.mark.parametrize("writer", _generate.WRITERS, ids=lambda writer: writer.name)
+def test_lock_pins_module_requirements(writer: Any) -> None:
+    """Each writer's committed lock pins the packages its reference module imports (PEP 723 block)."""
+    assert not _generate.missing_module_requirements(writer)
+
+
 def test_every_data_model_has_a_reference_object() -> None:
     from spatialdata.datasets.reference import DATA_MODELS
 
