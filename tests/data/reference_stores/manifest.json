@@ -93,64 +93,64 @@
       "size": 6204
     },
     "storage-format-0.1_spatialdata-0.1.0/storage-format-0.1_spatialdata-0.1.0.zarr.zip": {
-      "sha256": "e52a69a540f0ebd9b2dc1194c8c5db03f2bf1f357b2ae2a8a1b78f75f35a6bbb",
-      "size": 72747
+      "sha256": "7423b5d9e8b5e28a411f6e8c3c3135d9238fb77ed69197b13d71a48e7566c993",
+      "size": 111484
     },
     "storage-format-0.1_spatialdata-0.2.1/requirements.txt": {
       "sha256": "4fccc32f0199044e67a2565f4a5920e846af56604c4ef4e68605e418b924f712",
       "size": 5583
     },
     "storage-format-0.1_spatialdata-0.2.1/storage-format-0.1_spatialdata-0.2.1.zarr.zip": {
-      "sha256": "873046fea47910f03f63555f06e0daf946af0fdc52980538f569bc8725265dc4",
-      "size": 73689
+      "sha256": "d5f4d31c2a199471b4b3bcf94314174a9541d1968ab18fc3e12779e8f251861e",
+      "size": 112426
     },
     "storage-format-0.2_spatialdata-0.2.2/requirements.txt": {
       "sha256": "97ef2f6fde464c7a34c3673f6b3b86038e62e2ebc2f623e96f8c7cf6252c290e",
       "size": 5692
     },
     "storage-format-0.2_spatialdata-0.2.2/storage-format-0.2_spatialdata-0.2.2.zarr.zip": {
-      "sha256": "48c4c8c1918705f7463b190007478ec2fe9f3dc62f2ecc53eb298a249a6f6e97",
-      "size": 71131
+      "sha256": "cb33f2b017156fb2f5f9db65e333e6e89c58e16334d04c8200af6ff121624027",
+      "size": 119755
     },
     "storage-format-0.2_spatialdata-0.3.0/requirements.txt": {
       "sha256": "ae5cb509dca6c794d0cbdd8c1ce2a1cb491e38fb514290a0d7a492ff63611512",
       "size": 5839
     },
     "storage-format-0.2_spatialdata-0.3.0/storage-format-0.2_spatialdata-0.3.0.zarr.zip": {
-      "sha256": "76c8811bc5fab97fabaee050960af5c5c338135b6bf0fb07324b4d5e2beca1da",
-      "size": 70406
+      "sha256": "b0577cc3708d2e2b88ac16c377cc30074773ac3266a7c2b430e30310efc62f38",
+      "size": 114727
     },
     "storage-format-0.3_spatialdata-0.4.0/requirements.txt": {
       "sha256": "94ac34bfc22cb6a1c8e02c200f69e452b6580ad46a614b3e2113bee563dea205",
       "size": 5285
     },
     "storage-format-0.3_spatialdata-0.4.0/storage-format-0.3_spatialdata-0.4.0.zarr.zip": {
-      "sha256": "34869ab2792bd6785e40953d4e1c719e6642dfc8bf2953deeb82817e633dda0f",
-      "size": 70502
+      "sha256": "2c45baa54a47837cce500c9def9e44f2756f2aedf6d371570ef8ccefd1cd557b",
+      "size": 114823
     },
     "storage-format-0.3_spatialdata-0.5.0/requirements.txt": {
       "sha256": "cf52aace364826c3625b5fcb6c864ae9e3579a0a8aa640804b2f5bb993e58376",
       "size": 5390
     },
     "storage-format-0.3_spatialdata-0.5.0/storage-format-0.3_spatialdata-0.5.0.zarr.zip": {
-      "sha256": "7982db1928cdbbb5e620f7c62ebdf2bc3a221a1cfd3e0f451006dd21c98656b7",
-      "size": 71637
+      "sha256": "75998c180d6e702198b1fcdea77a5a9ddff0eec9bc020b706356dee329569b54",
+      "size": 115967
     },
     "storage-format-0.4_spatialdata-0.6.0/requirements.txt": {
       "sha256": "0525f88d3b69c07332a4c6f469ea5feb8931d634174689f76d3a6b2efdc779d2",
       "size": 5500
     },
     "storage-format-0.4_spatialdata-0.6.0/storage-format-0.4_spatialdata-0.6.0.zarr.zip": {
-      "sha256": "29172ac489a1074c8dd1563e8b73992f2d1ce1ead4dbed3f4b3611fff614c2a5",
-      "size": 72811
+      "sha256": "1c47b6594f506214a455ba16ba15a09d3d372b1cbc7a547e2f89f220cd64d800",
+      "size": 102135
     },
     "storage-format-0.4_spatialdata-0.9.0/requirements.txt": {
       "sha256": "a8f2a6f584216647d05975721596833473b4c682d11a7661d97ca45c268cad9a",
       "size": 7357
     },
     "storage-format-0.4_spatialdata-0.9.0/storage-format-0.4_spatialdata-0.9.0.zarr.zip": {
-      "sha256": "59ea15318be4ac29461d823462b864b5419e73609dbc8d8f332bc37a19c4c3e3",
-      "size": 89257
+      "sha256": "456527ed6a2bf69c7063d517ecb2d53b792c45808c5012b90facb9ba34b1c5ac",
+      "size": 118545
     }
   }
 }
