@@ -475,10 +475,12 @@ def _n_chunks(darr: da.Array) -> int:
 def labels_coordinate_values(xdata: xr.DataArray) -> list[np.ndarray]:
     """Coordinate values of each pixel of ``xdata`` along each dimension (array order), as float64.
 
-    A dimension without coordinate values counts as the pixel centres ``i + 0.5``.
+    Along a dimension without coordinate values, pixel ``i`` is at the index ``i`` (as before chunk-wise statistics).
     """
     return [
-        xdata[dim].to_numpy().astype(np.float64) if dim in xdata.coords else np.arange(xdata.sizes[dim]) + 0.5
+        xdata[dim].to_numpy().astype(np.float64)
+        if dim in xdata.coords
+        else np.arange(xdata.sizes[dim], dtype=np.float64)
         for dim in xdata.dims
     ]
 

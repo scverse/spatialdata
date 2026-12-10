@@ -390,15 +390,15 @@ def test_get_centroids_labels_tiny_uneven_steps():
 
 
 def test_get_centroids_labels_without_coordinate_variables():
-    # pixel i spans [i, i + 1), so a one-pixel label at (0, 0) has its centroid at (0.5, 0.5); the implementation
-    # before #1338 used the index i instead when the coordinate variables were missing
+    # without coordinate variables, pixel i is at the index i (unchanged from before the chunk-wise statistics); the
+    # default coordinates put it at i + 0.5. The pixel convention itself is left to a separate change.
     element = _labels_for_coords_tests()
     bare = element.drop_vars(["x", "y"])
     got = get_centroids(bare, return_background=True).compute()
     with_coords = get_centroids(element, return_background=True).compute()
-    pd.testing.assert_frame_equal(got, with_coords)
+    pd.testing.assert_frame_equal(got, with_coords - 0.5)
     single = Labels2DModel.parse(np.array([[1, 0], [0, 0]], dtype=np.uint8), dims=("y", "x")).drop_vars(["x", "y"])
-    assert get_centroids(single).compute().loc[1].tolist() == [0.5, 0.5]
+    assert get_centroids(single).compute().loc[1].tolist() == [0.0, 0.0]
 
 
 @pytest.mark.parametrize("axis", ["x", "y"])

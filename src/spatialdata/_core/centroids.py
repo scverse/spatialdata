@@ -83,8 +83,8 @@ def get_centroids(
     multiscale labels, centroids and sizes are computed on the full-resolution ``scale0`` level. Labels are processed
     chunk by chunk, without loading the whole array: for segmentation-like labels, memory stays near one chunk per
     dask worker (it grows with the number of distinct labels per chunk). A label centroid is the mean of its pixels'
-    coordinate values, i.e. of the pixel centres: pixel ``i`` spans ``[i, i + 1)``, so a one-pixel label at the
-    origin has its centroid at ``0.5`` along each axis.
+    coordinate values. The default coordinates put pixel ``i`` at ``i + 0.5``, so a one-pixel label at the origin has
+    its centroid at ``0.5`` along each axis; along a dimension without coordinate values, at the index ``0``.
     """
     raise ValueError(f"The object type {type(e)} is not supported.")
 
@@ -94,7 +94,7 @@ def _get_centroids_for_labels(xdata: xr.DataArray) -> tuple[pd.DataFrame, np.nda
     Compute centroids and pixel (voxel) counts for all labels in a DataArray, chunk by chunk.
 
     Works for any number of spatial dimensions (2D and 3D labels). The centroids are means of the pixels' coordinate
-    values (pixel centres; ``i + 0.5`` along a dimension without coordinate values). See
+    values (the index ``i`` along a dimension without coordinate values). See
     :func:`~spatialdata._core._labels_chunk_stats.compute_label_chunk_stats`.
     """
     axes = [str(ax) for ax in xdata.dims]
