@@ -86,6 +86,17 @@ curl -fsSO "$base/$name/$name.zarr.zip"
 sha256sum "$name.zarr.zip"   # equal to manifest.json's files["<name>/<name>.zarr.zip"].sha256
 ```
 
+The server rejects some HTTP clients' default User-Agent with `403` (Cloudflare's "error code:
+1010"), Python's `urllib` among them. Send one of your own:
+
+```python
+from urllib.request import Request, urlopen
+
+url = "https://exampledata.scverse.org/spatialdata/reference_stores/manifest.json"
+with urlopen(Request(url, headers={"User-Agent": "my-tool/1.0"})) as response:
+    manifest = response.read()
+```
+
 Published zips and `requirements.txt` files are never replaced: a store that turns out to be wrong
 is fixed under a new name. `README.md`, `manifest.json` and the object descriptions may be updated.
 
