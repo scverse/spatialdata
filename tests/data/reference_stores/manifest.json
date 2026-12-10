@@ -77,8 +77,8 @@
   },
   "files": {
     "README.md": {
-      "sha256": "bdbf2f5cf56b4d9420fb4307cbf225ae418a5ff91b4e79a0f5aa4f16c961cc14",
-      "size": 14564
+      "sha256": "ff6db392cd6f846e2f77477d48f98e62c8edb07bd04649065968baceac1254de",
+      "size": 15591
     },
     "LICENSE": {
       "sha256": "2563dd4724e36bba8c895acadc25155bd45351894b97b26148abae10a80b4752",
@@ -89,19 +89,19 @@
       "size": 8974
     },
     "storage-format-0.1_spatialdata-0.1.0/requirements.txt": {
-      "sha256": "087b32db670175d612513547d978e77c301daf4a0f4eb0290699378671bbb24d",
-      "size": 6204
+      "sha256": "35252f00bd8b5c44e9c9162ca8fe31ef141d5df7e0bd6e0223816f85154c7a1a",
+      "size": 5870
     },
     "storage-format-0.1_spatialdata-0.1.0/storage-format-0.1_spatialdata-0.1.0.zarr.zip": {
-      "sha256": "7423b5d9e8b5e28a411f6e8c3c3135d9238fb77ed69197b13d71a48e7566c993",
+      "sha256": "5cc630fae9ee922548ece7ff532de87382a4fcdc1622df01fbeb50b7897d8815",
       "size": 111484
     },
     "storage-format-0.1_spatialdata-0.2.1/requirements.txt": {
-      "sha256": "4fccc32f0199044e67a2565f4a5920e846af56604c4ef4e68605e418b924f712",
-      "size": 5583
+      "sha256": "e075e7506edb632188291427552d944860147a1a5f56085e217fbedeefc8bf74",
+      "size": 5684
     },
     "storage-format-0.1_spatialdata-0.2.1/storage-format-0.1_spatialdata-0.2.1.zarr.zip": {
-      "sha256": "d5f4d31c2a199471b4b3bcf94314174a9541d1968ab18fc3e12779e8f251861e",
+      "sha256": "dd3b71880fe2ae6077eb852b6323eb455481811eee6486da495461de13f2dc2a",
       "size": 112426
     },
     "storage-format-0.2_spatialdata-0.2.2/requirements.txt": {

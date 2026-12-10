@@ -208,6 +208,12 @@ def test_lock_pins_object_code_requirements(writer: Any) -> None:
     assert not _generate.missing_object_code_requirements(writer)
 
 
+@pytest.mark.parametrize("writer", _generate.WRITERS, ids=lambda writer: writer.name)
+def test_lock_applies_overrides(writer: Any) -> None:
+    """Each writer's committed lock pins the package versions its ``overrides`` require."""
+    assert not _generate.unapplied_overrides(writer)
+
+
 def test_every_data_model_has_a_reference_object() -> None:
     from spatialdata.datasets.reference import DATA_MODELS
 

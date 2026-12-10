@@ -43,6 +43,8 @@ reference_stores/
 - **`requirements.txt`** pins the writer's environment: the spatialdata release and every
   dependency, resolved with `uv pip compile --universal` for the writer's Python version, from
   packages uploaded up to three days after the release. Its header records the exact command.
+  The two storage format 0.1 stores (writers 0.1.0 and 0.2.1) use pyarrow 17.0.0 instead of the
+  release-date version (see "Regenerating").
 - **`manifest.json`** lists, per store, its storage format, data model, spatialdata release and Python
   version, and, per file, its sha256 and size.
 
@@ -114,6 +116,7 @@ each other:
 | `test_description_is_exported` | `object_description_data_model_1_0.md` equals the object code's Markdown blocks | tests, every pull request |
 | `test_description_table_matches_ellipses` | the phantom's table in the description holds the values the code uses (`ELLIPSES`) | tests, every pull request |
 | `test_lock_pins_object_code_requirements` | every writer's `requirements.txt` pins the packages the object code imports | tests, every pull request |
+| `test_lock_applies_overrides` | every writer's `requirements.txt` pins the versions its overrides set (`Writer.overrides`) | tests, every pull request |
 | `test_every_data_model_has_a_reference_object` | every storage format's data model has object code, registered in `DATA_MODELS` | tests, every pull request |
 | `test_store_regenerates_identically` | each store, regenerated from its committed lock, is byte for byte the committed zip | opt-in test; "Reference stores reproducible" workflow |
 | "Reference stores reproducible" workflow | the same, per store on Linux, macOS and Windows | pull requests changing a store, a lock, the generator or the object code; monthly; on demand |
@@ -211,6 +214,16 @@ On Python 3.11 or older, each writer's environment also gets setuptools, as virt
 of those Python versions had it and some old dependencies import `pkg_resources` without declaring
 it. The packages the object code imports besides spatialdata (its PEP 723 block) come with
 spatialdata; the script stops if a writer's lock doesn't pin one of them.
+
+A writer can override a package's version (`Writer.overrides` in `generate.py`). The lock is then
+resolved with `uv pip compile --override`, with that package dated by the overriding version's
+upload (`--exclude-newer-package`); the lock's header records both. The writers 0.1.0 and 0.2.1
+use pyarrow 17.0.0 instead of 15.0.2 and 16.1.0. Before 17.0.0, the order of the key-value
+metadata Arrow embeds in Parquet files depended on the compiler, so the points parquet written on
+macOS differed from the one written on Linux
+([apache/arrow#40361](https://github.com/apache/arrow/issues/40361)); the data was the same.
+spatialdata never set an upper bound on pyarrow, so these releases also ran with pyarrow 17 once it
+was released.
 
 Keep the committed `requirements.txt` files: they are the environments that wrote the stores.
 Without them, the script resolves new ones, which can differ, or fail to install.

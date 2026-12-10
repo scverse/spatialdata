@@ -23,7 +23,9 @@ For each writer, in ``storage-format-<version>_spatialdata-<release>/``, the scr
    using only packages uploaded up to a few days after the release (``--exclude-newer``). An
    existing ``requirements.txt`` is reused unless ``--relock`` is passed: the committed locks are
    the environments that wrote the committed stores. The lock must pin every package the
-   writer's object code declares in its PEP 723 block, or the script stops;
+   writer's object code declares in its PEP 723 block, or the script stops. A writer's
+   ``overrides`` replace a package's version in its environment (``uv pip compile --override``),
+   dated by that version's upload instead (``--exclude-newer-package``);
 2. installs exactly that environment into a temporary virtual environment with the writer's Python
    version (``Writer.python``), and runs ``write.py`` in it to write the reference object of the
    storage format's data model (``src/spatialdata/datasets/reference/``);
@@ -115,6 +117,36 @@ STORAGE_FORMATS = {
 
 
 @dataclass(frozen=True)
+class Override:
+    """A package version that replaces the resolved one in a writer's environment, and why."""
+
+    package: str
+    version: str
+    released: date  # upload date of this version on PyPI
+    reason: str
+
+    @property
+    def requirement(self) -> str:
+        """The line for ``uv pip compile --override``."""
+        return f"{self.package}=={self.version}"
+
+    @property
+    def exclude_newer(self) -> str:
+        """The value for ``--exclude-newer-package``: the package dated like a release."""
+        return f"{self.package}={(self.released + timedelta(days=EXCLUDE_NEWER_DAYS)).isoformat()}"
+
+
+# Before 17.0.0, Arrow wrote the key-value metadata in Parquet's ``ARROW:schema`` in an order that
+# depended on the C++ compiler's evaluation order of arguments, so a points parquet written on macOS
+# (clang) differed from one written on Linux (GCC): https://github.com/apache/arrow/issues/40361.
+# The data and the decoded metadata are the same. spatialdata never bounded pyarrow, so these
+# releases did run with pyarrow 17 once it was out.
+PYARROW_17 = Override(
+    "pyarrow", "17.0.0", date(2024, 7, 16), "platform-independent Parquet metadata (apache/arrow#40361)"
+)
+
+
+@dataclass(frozen=True)
 class Writer:
     """A spatialdata release that wrote a storage format by default."""
 
@@ -126,6 +158,7 @@ class Writer:
     # releases (e.g. dask <= 2024.2.1 on Python 3.12.3 and later).
     python: str
     records_container: bool = True  # spatialdata records the container version from 0.3.0
+    overrides: tuple[Override, ...] = ()  # package versions replacing the resolved ones (see ``Override``)
 
     @property
     def name(self) -> str:
@@ -168,8 +201,9 @@ _SF = STORAGE_FORMATS
 STORAGE_FORMATS_BY_DATA_MODEL = {sf.data_model: sf for sf in STORAGE_FORMATS.values()}
 WRITERS = (
     # 0.1.0 is the first release with the ``tables/<name>`` layout; earlier releases wrote ``table/table``.
-    Writer(_SF["0.1"], "0.1.0", date(2024, 3, 24), python="3.10.14", records_container=False),  # CI: 3.9, 3.10
-    Writer(_SF["0.1"], "0.2.1", date(2024, 7, 4), python="3.12.4", records_container=False),
+    # CI of 0.1.0: Python 3.9, 3.10.
+    Writer(_SF["0.1"], "0.1.0", date(2024, 3, 24), python="3.10.14", records_container=False, overrides=(PYARROW_17,)),
+    Writer(_SF["0.1"], "0.2.1", date(2024, 7, 4), python="3.12.4", records_container=False, overrides=(PYARROW_17,)),
     Writer(_SF["0.2"], "0.2.2", date(2024, 8, 7), python="3.12.5", records_container=False),
     Writer(_SF["0.2"], "0.3.0", date(2025, 1, 20), python="3.12.8"),
     Writer(_SF["0.3"], "0.4.0", date(2025, 4, 21), python="3.12.10"),
@@ -204,14 +238,25 @@ def _normalized(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def missing_object_code_requirements(writer: Writer) -> list[str]:
-    """The packages the writer's object code declares that its committed lock doesn't pin."""
-    pinned = {
-        _normalized(match.group(1))
+def _pins(writer: Writer) -> dict[str, str]:
+    """The committed lock's pins: normalized package name -> version."""
+    return {
+        _normalized(match.group(1)): match.group(2)
         for match in re.finditer(
-            r"(?m)^([A-Za-z0-9][A-Za-z0-9._-]*)==", (writer.folder / "requirements.txt").read_text()
+            r"(?m)^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)", (writer.folder / "requirements.txt").read_text()
         )
     }
+
+
+def unapplied_overrides(writer: Writer) -> list[str]:
+    """The writer's overrides that its committed lock doesn't pin (it needs ``--relock``)."""
+    pins = _pins(writer)
+    return [o.requirement for o in writer.overrides if pins.get(_normalized(o.package)) != o.version]
+
+
+def missing_object_code_requirements(writer: Writer) -> list[str]:
+    """The packages the writer's object code declares that its committed lock doesn't pin."""
+    pinned = set(_pins(writer))
     declared = object_code_requirements(writer.storage_format.object_code)
     return [name for name in declared if _normalized(re.split(r"[\s\[<>=!~;]", name, maxsplit=1)[0]) not in pinned]
 
@@ -415,18 +460,31 @@ def _run(command: list[str], cwd: Path | None = None, stdin: str | None = None) 
 def lock(writer: Writer) -> None:
     """Resolve the writer's environment for every platform into ``requirements.txt``."""
     # Run inside the folder, so the command uv records in the file's header has no local paths.
-    _run(
-        [
-            "uv", "pip", "compile", "-",
-            "--universal",
-            "--python-version", writer.python,
-            "--exclude-newer", writer.exclude_newer,
-            "--no-config",
-            "--output-file", "requirements.txt",
-        ],
-        cwd=writer.folder,
-        stdin="".join(f"{requirement}\n" for requirement in writer.requirements),
-    )  # fmt: skip
+    overrides_file = writer.folder / "overrides.txt"  # removed again: the lock records the result
+    override_args: list[str] = []
+    if writer.overrides:
+        overrides_file.write_text("".join(f"{o.requirement}\n" for o in writer.overrides), encoding="utf-8")
+        override_args = ["--override", overrides_file.name, *_exclude_newer_package_args(writer)]
+    try:
+        _run(
+            [
+                "uv", "pip", "compile", "-",
+                "--universal",
+                "--python-version", writer.python,
+                "--exclude-newer", writer.exclude_newer,
+                *override_args,
+                "--no-config",
+                "--output-file", "requirements.txt",
+            ],
+            cwd=writer.folder,
+            stdin="".join(f"{requirement}\n" for requirement in writer.requirements),
+        )  # fmt: skip
+    finally:
+        overrides_file.unlink(missing_ok=True)
+
+
+def _exclude_newer_package_args(writer: Writer) -> list[str]:
+    return [arg for o in writer.overrides for arg in ("--exclude-newer-package", o.exclude_newer)]
 
 
 def write(writer: Writer, store: Path, work_dir: Path) -> None:
@@ -440,6 +498,7 @@ def write(writer: Writer, store: Path, work_dir: Path) -> None:
             "uv", "pip", "sync",
             "--no-config",
             "--exclude-newer", writer.exclude_newer,
+            *_exclude_newer_package_args(writer),
             "--python", str(python),
             str(writer.folder / "requirements.txt"),
         ]
@@ -454,6 +513,9 @@ def build_store(writer: Writer, archive: Path) -> None:
         raise SystemExit(
             f"[{writer.name}] requirements.txt doesn't pin {', '.join(missing)}, which the object code imports"
         )
+    unapplied = unapplied_overrides(writer)
+    if unapplied:
+        raise SystemExit(f"[{writer.name}] requirements.txt doesn't pin the overrides {', '.join(unapplied)}: --relock")
     with tempfile.TemporaryDirectory() as tmp:
         work_dir = Path(tmp)
         store = work_dir / "store.zarr"
