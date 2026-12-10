@@ -4,7 +4,9 @@ import dask.dataframe as dd
 import pandas as pd
 import pytest
 
+from spatialdata.models import PointsModel
 from spatialdata.models._accessor import AttrsAccessor
+from spatialdata.transformations import Identity, Scale, get_transformation, remove_transformation, set_transformation
 
 # ============================================================================
 # General tests
@@ -216,3 +218,23 @@ def test_series_loc_preserves_attrs():
 
 
 # dd.Series do not have .iloc, hence there is no test_series_iloc_preserves_attrs() test
+
+
+@pytest.mark.parametrize("operation", ["copy", "columns", "loc"])
+def test_points_transformations_are_independent(operation):
+    points = PointsModel.parse(pd.DataFrame({"x": [0.0, 1.0], "y": [2.0, 3.0]}))
+    if operation == "copy":
+        derived = points.copy()
+    elif operation == "columns":
+        derived = points[["x", "y"]]
+    else:
+        derived = points.loc[[0]]
+
+    assert get_transformation(derived, get_all=True) == {"global": Identity()}
+
+    scale = Scale([2.0, 2.0], axes=("x", "y"))
+    set_transformation(derived, scale, to_coordinate_system="aligned")
+    remove_transformation(derived, to_coordinate_system="global")
+
+    assert get_transformation(derived, get_all=True) == {"aligned": scale}
+    assert get_transformation(points, get_all=True) == {"global": Identity()}
