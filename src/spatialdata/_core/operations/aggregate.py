@@ -263,6 +263,34 @@ def _create_sdata_from_table_and_regions(
     return SpatialData.init_from_elements({shapes_name: shapes, table_name: table})
 
 
+def _aggregate_image_sum_mean(values: DataArray, by: DataArray, agg_funcs: list[str]) -> ad.AnnData:
+    import dask.array as dask_array
+    from scipy import sparse
+
+    labels = dask_array.asarray(by.data).ravel()
+    zones = dask_array.unique(labels).compute()
+    # Compact the IDs before counting, so memory does not depend on the largest label.
+    indices = labels.map_blocks(lambda block: np.searchsorted(zones, block), dtype=np.intp)
+    keep = zones != 0
+    columns = []
+    names = []
+    for index, channel in enumerate(values.coords["c"].to_numpy()):
+        flat = dask_array.asarray(values[index].data).ravel().rechunk(indices.chunks)
+        valid = dask_array.isfinite(flat)
+        sums = dask_array.bincount(indices, weights=dask_array.where(valid, flat, 0), minlength=len(zones))
+        counts = dask_array.bincount(indices, weights=valid.astype(np.int64), minlength=len(zones))
+        # The reference calculation emits NaN when a zone has no finite observations.
+        for stat in agg_funcs:
+            result = sums if stat == "sum" else sums / dask_array.maximum(counts, 1)
+            columns.append(dask_array.where(counts[keep] == 0, np.nan, result[keep]))
+            names.append(f"channel_{channel}_{stat}")
+    return ad.AnnData(
+        sparse.csr_matrix(dask_array.stack(columns, axis=1).compute()),
+        obs=pd.DataFrame(index=zones[keep].astype(str)),
+        var=pd.DataFrame(index=names),
+    )
+
+
 def _aggregate_image_by_labels(
     values: DataArray | DataTree,
     by: DataArray | DataTree,
@@ -306,7 +334,20 @@ def _aggregate_image_by_labels(
         assert isinstance(values_variable, DataArray)
         values = values_variable
 
-    agg_func = [agg_func] if isinstance(agg_func, str) else agg_func
+    agg_func = [agg_func] if isinstance(agg_func, str) else list(agg_func)
+    if (
+        not kwargs
+        and agg_func
+        and all(stat == "sum" or stat == "mean" for stat in agg_func)
+        and by.size
+        and values.shape[0]
+        and values.dims[1:] == by.dims
+        and values.shape[1:] == by.shape
+        and np.issubdtype(by.dtype, np.integer)
+        and (np.issubdtype(values.dtype, np.integer) or np.issubdtype(values.dtype, np.floating))
+    ):
+        return _aggregate_image_sum_mean(values, by, agg_func)
+
     outs = []
 
     for i, c in enumerate(values.coords["c"].to_numpy()):

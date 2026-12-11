@@ -12,6 +12,7 @@ from scipy.sparse import issparse
 
 from spatialdata import aggregate, to_polygons
 from spatialdata._core._deepcopy import deepcopy as _deepcopy
+from spatialdata._core.operations.aggregate import _aggregate_image_by_labels
 from spatialdata._core.spatialdata import SpatialData
 from spatialdata._types import ArrayLike
 from spatialdata.models import Image2DModel, Labels2DModel, PointsModel, TableModel
@@ -385,6 +386,34 @@ def test_aggregate_image_by_labels_multiscale(
     np.testing.assert_array_equal(out.obs_names, single.obs_names)
     x, x_single = (a.toarray() if issparse(a) else a for a in (out.X, single.X))
     np.testing.assert_allclose(x, x_single)
+
+
+def test_aggregate_image_by_labels_sum_mean_matches_zone_stats() -> None:
+    label_ids = np.array([[0, 9, 9], [0, 2**31 + 7, 9], [4, 4, 4]], dtype=np.uint32)
+    pixels = np.array([[[-3, 1, 3], [4, 8, np.inf], [np.nan, -np.inf, np.nan]]])
+    image = Image2DModel.parse(pixels, chunks=(1, 2, 3))
+    labels = Labels2DModel.parse(label_ids, chunks=(3, 2))
+
+    result = aggregate(values=image, by=labels, agg_func=["sum", "mean"]).tables["table"]
+    reference = aggregate(
+        values=image,
+        by=labels,
+        agg_func=["sum", "mean"],
+        zone_ids=np.unique(label_ids).tolist(),
+    ).tables["table"]
+
+    np.testing.assert_array_equal(result.obs_names, reference.obs_names)
+    np.testing.assert_array_equal(result.var_names, reference.var_names)
+    np.testing.assert_allclose(result.X.toarray(), reference.X.toarray(), equal_nan=True)
+
+
+def test_aggregate_integer_image_by_background_only_labels() -> None:
+    image = Image2DModel.parse(np.arange(9, dtype=np.int16).reshape(1, 3, 3))
+    labels = Labels2DModel.parse(np.zeros((3, 3), dtype=np.uint8))
+
+    result = _aggregate_image_by_labels(image, labels, agg_func=["sum", "mean"])
+    assert result.shape == (0, 2)
+    np.testing.assert_array_equal(result.var_names, ["channel_0_sum", "channel_0_mean"])
 
 
 @pytest.mark.parametrize("values", ["blobs_image", "blobs_points", "blobs_circles", "blobs_polygons"])
