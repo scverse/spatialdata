@@ -154,6 +154,9 @@ def _(
         e = variable
 
     df, counts = _get_centroids_for_labels(e)
+    if df.index.dtype == bool:
+        # boolean labels: False is the background (0) and True the label 1
+        df.index = df.index.astype(np.uint8)
     if return_area:
         df["area"] = counts.astype(float)
     if not return_background and 0 in df.index:
