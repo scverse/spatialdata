@@ -109,3 +109,42 @@ class TimeQueriesWithScaleTransformations:
             max_coordinate=[x_max, y_max],
             target_coordinate_system="global",
         )
+
+
+class TimeLabelCentroids:
+    """Centroids and areas of segmentation-like labels (~40 px cells), computed chunk by chunk.
+
+    The labels are written to zarr once (``setup_cache``) and read lazily, so ``peakmem_*`` measures the computation
+    and not an in-memory copy of the input.
+    """
+
+    params = [4096, 16384]
+    param_names = ["side"]
+    timeout = 300
+
+    def setup_cache(self) -> dict[int, str]:
+        import dask.array as da
+
+        paths = {}
+        for side in self.params:
+            cell = 40
+            y = da.arange(side, chunks=1024)[:, None]
+            x = da.arange(side, chunks=1024)[None, :]
+            lab = (y // cell) * (side // cell + 1) + x // cell + 1
+            lab = da.where((y % cell < 4) | (x % cell < 4), 0, lab).astype(np.uint32)
+            paths[side] = f"label_centroids_{side}.zarr"
+            lab.to_zarr(paths[side], overwrite=True)
+        return paths
+
+    def setup(self, paths: dict[int, str], side: int) -> None:
+        import dask.array as da
+
+        from spatialdata.models import Labels2DModel
+
+        self.labels = Labels2DModel.parse(da.from_zarr(paths[side]), dims=("y", "x"))
+
+    def time_get_centroids(self, _paths: dict[int, str], _side: int) -> None:
+        sd.get_centroids(self.labels, return_area=True)
+
+    def peakmem_get_centroids(self, _paths: dict[int, str], _side: int) -> None:
+        sd.get_centroids(self.labels, return_area=True)

@@ -11,6 +11,11 @@ from geopandas import GeoDataFrame
 from shapely import MultiPolygon, Point, Polygon
 from xarray import DataArray, DataTree
 
+from spatialdata._core._labels_chunk_stats import (
+    compute_label_chunk_stats,
+    labels_coordinate_values,
+    regular_grid,
+)
 from spatialdata._core.operations.transform import transform
 from spatialdata.models import get_axes_names
 from spatialdata.models._utils import SpatialElement
@@ -75,34 +80,39 @@ def get_centroids(
     -----
     For :class:`~shapely.MultiPolygon` geometries, the centroid is the geometric (area-weighted) centroid computed by
     ``geopandas`` (``GeoDataFrame.centroid``), i.e. sub-polygons contribute in proportion to their area. For
-    multiscale labels, centroids and sizes are computed on the full-resolution ``scale0`` level.
+    multiscale labels, centroids and sizes are computed on the full-resolution ``scale0`` level. Labels are processed
+    chunk by chunk, without loading the whole array: for segmentation-like labels, memory stays near one chunk per
+    dask worker (it grows with the number of distinct labels per chunk). A label centroid is the mean of its pixels'
+    coordinate values. The default coordinates put pixel ``i`` at ``i + 0.5``, so a one-pixel label at the origin has
+    its centroid at ``0.5`` along each axis; along a dimension without coordinate values, at the index ``0``.
     """
     raise ValueError(f"The object type {type(e)} is not supported.")
 
 
 def _get_centroids_for_labels(xdata: xr.DataArray) -> tuple[pd.DataFrame, np.ndarray]:
     """
-    Compute centroids and pixel (voxel) counts for all labels in a DataArray in a single O(n_voxels) pass.
+    Compute centroids and pixel (voxel) counts for all labels in a DataArray, chunk by chunk.
 
-    Works for any number of spatial dimensions (2D and 3D labels).
+    Works for any number of spatial dimensions (2D and 3D labels). The centroids are means of the pixels' coordinate
+    values (the index ``i`` along a dimension without coordinate values). See
+    :func:`~spatialdata._core._labels_chunk_stats.compute_label_chunk_stats`.
     """
-    arr = xdata.data.compute()
-    axes = list(xdata.dims)
-
-    # Map label values to a contiguous range for bincount efficiency.
-    label_ids, inverse = np.unique(arr, return_inverse=True)
-    flat_inverse = inverse.ravel()
-    counts = np.bincount(flat_inverse)  # per-label pixel counts
-
-    # indexing="ij" (matrix convention) ensures the i-th grid varies along the i-th
-    # dimension of the output, correctly aligning with xdata.dims for any number of axes.
-    coord_grids = np.meshgrid(*[xdata[ax].to_numpy() for ax in axes], indexing="ij")
-    data: dict[str, np.ndarray] = {}
-    for ax, grid in zip((str(ax) for ax in axes), coord_grids, strict=True):
-        coord_sums = np.bincount(flat_inverse, weights=grid.ravel().astype(float, copy=False))
-        data[ax] = coord_sums / counts  # counts > 0 by construction (unique guarantees this)
-
-    return pd.DataFrame(data, index=label_ids), counts
+    axes = [str(ax) for ax in xdata.dims]
+    values = labels_coordinate_values(xdata)
+    grid = regular_grid(values)
+    if grid is None:  # e.g. after a fancy isel: average the actual coordinate values
+        per_label = compute_label_chunk_stats(
+            xdata.data, axes, second_moments=False, bbox=False, coords=values
+        ).per_label(return_background=True)
+        data = {ax: per_label[f"centroid_{ax}"].to_numpy() for ax in axes}
+    else:
+        per_label = compute_label_chunk_stats(xdata.data, axes, second_moments=False, bbox=False).per_label(
+            return_background=True
+        )
+        offset, step = grid
+        # index-frame centroid (pixel i spans [i, i + 1)) -> coordinate values: pixel i sits at offset + step * i
+        data = {ax: offset[j] + step[j] * (per_label[f"centroid_{ax}"].to_numpy() - 0.5) for j, ax in enumerate(axes)}
+    return pd.DataFrame(data, index=per_label.index.to_numpy()), per_label["count"].to_numpy()
 
 
 def _points_from_centroids(df: pd.DataFrame, e: SpatialElement, coordinate_system: str) -> DaskDataFrame:

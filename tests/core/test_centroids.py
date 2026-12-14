@@ -340,3 +340,80 @@ def test_get_centroids_shapes_area_sheared(shapes, shapes_name: str):
     expected = transform(element, to_coordinate_system="sheared").geometry.area.to_numpy()
     np.testing.assert_allclose(area, expected)
     np.testing.assert_allclose(area, element.geometry.area.to_numpy() * 6.0)
+
+
+# --- regressions from the review of #1338: centroids are means of the pixels' actual coordinate values ---
+
+
+def _brute_force_centroids(xdata) -> pd.DataFrame:
+    """Mean coordinate value per label, as the implementation before #1338 computed it."""
+    arr = np.asarray(xdata.data)
+    values = [
+        xdata[d].to_numpy().astype(float) if d in xdata.coords else np.arange(xdata.sizes[d]) + 0.5 for d in xdata.dims
+    ]
+    grids = np.meshgrid(*values, indexing="ij")
+    ids = np.unique(arr)
+    return pd.DataFrame(
+        {d: [g[arr == i].mean() for i in ids] for d, g in zip(xdata.dims, grids, strict=True)}, index=ids
+    )
+
+
+def _labels_for_coords_tests():
+    rng = default_rng(3)
+    arr = rng.integers(0, 4, (12, 15)).astype(np.uint16)
+    return Labels2DModel.parse(arr, dims=("y", "x"), chunks=(5, 4))
+
+
+def _check_against_brute_force(element):
+    got = get_centroids(element, coordinate_system="global", return_background=True).compute()
+    expected = _brute_force_centroids(element)
+    np.testing.assert_allclose(got[["x", "y"]].to_numpy(), expected[["x", "y"]].to_numpy(), rtol=1e-10)
+
+
+def test_get_centroids_labels_fancy_isel_coordinates():
+    element = _labels_for_coords_tests()
+    picked = element.isel(x=[0, 1, 2, 7, 8, 14], y=[0, 3, 4, 5, 11])  # irregular coordinate values
+    _check_against_brute_force(picked)
+
+
+def test_get_centroids_labels_float32_coordinates():
+    element = _labels_for_coords_tests()
+    element = element.assign_coords(x=(element.x * 0.1 + 1000).astype(np.float32))
+    _check_against_brute_force(element)
+
+
+def test_get_centroids_labels_tiny_uneven_steps():
+    # steps of 1e-9 that are not even: must not be treated as a regular grid
+    element = _labels_for_coords_tests()
+    x = np.cumsum(np.where(np.arange(15) % 2, 1e-9, 3e-9))
+    _check_against_brute_force(element.assign_coords(x=x))
+
+
+def test_get_centroids_labels_without_coordinate_variables():
+    # without coordinate variables, pixel i is at the index i (unchanged from before the chunk-wise statistics); the
+    # default coordinates put it at i + 0.5. The pixel convention itself is left to a separate change.
+    element = _labels_for_coords_tests()
+    bare = element.drop_vars(["x", "y"])
+    got = get_centroids(bare, return_background=True).compute()
+    with_coords = get_centroids(element, return_background=True).compute()
+    pd.testing.assert_frame_equal(got, with_coords - 0.5)
+    single = Labels2DModel.parse(np.array([[1, 0], [0, 0]], dtype=np.uint8), dims=("y", "x")).drop_vars(["x", "y"])
+    assert get_centroids(single).compute().loc[1].tolist() == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("axis", ["x", "y"])
+def test_get_centroids_labels_zero_length_axis(axis):
+    element = _labels_for_coords_tests().isel({axis: slice(0, 0)})
+    assert len(get_centroids(element, return_area=True).compute()) == 0
+
+
+@pytest.mark.parametrize(
+    ("dtype", "values"),
+    [(np.uint64, [2**53, 2**53 + 1, 2**53 + 2]), (np.int16, [-1, 0, 32767]), (np.int8, [-1, 0, 127])],
+)
+def test_get_centroids_labels_dtypes(dtype, values):
+    arr = np.resize(np.array(values, dtype=dtype), (100, 101))  # one run per pixel: the bincount path
+    element = Labels2DModel.parse(arr, dims=("y", "x"), chunks=-1)
+    got = get_centroids(element, return_background=True, return_area=True).compute()
+    assert got.index.tolist() == sorted(values)
+    _check_against_brute_force(element)
