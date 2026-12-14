@@ -78,7 +78,8 @@ dev = [
 test = [
   "coverage>=7.10",
   "pytest",
-  "pytest-cov",     # For VS Code’s coverage functionality
+  "pytest-codspeed", # provides the `benchmark` fixture and marker, which some tests use
+  "pytest-cov",      # For VS Code’s coverage functionality
   "pytest-mock",
   "pytest-xdist",
   "torch",
@@ -87,6 +88,11 @@ benchmark = [
   "asv",
   "memray",
   "profimp",
+]
+# Benchmarks run with `--ignore=tests/dataloader`, so they don't need torch from the `test` group.
+codspeed = [
+  "pytest",
+  "pytest-codspeed",
 ]
 doc = [
   "ipykernel",
@@ -115,6 +121,9 @@ version.source = "vcs"
 metadata.allow-direct-references = true
 build.hooks.vcs.version-file = "_version.py"
 build.targets.wheel.packages = [ "src/spatialdata" ]
+envs.codspeed.python = "3.14"  # same as the Benchmarks workflow
+envs.codspeed.scripts.run = "pytest tests --ignore=tests/dataloader --codspeed {args}"
+envs.codspeed.dependency-groups = [ "codspeed" ]
 envs.default.installer = "uv"
 envs.default.dependency-groups = [ "dev" ]
 envs.docs.features = [ "torch" ]
