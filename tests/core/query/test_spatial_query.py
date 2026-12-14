@@ -494,14 +494,31 @@ def test_query_circles(is_bb_3d: bool, with_polygon_query: bool):
     assert circles_result.index[0] == 3
 
 
-def test_query_spatial_data(full_sdata):
+def test_query_spatial_data(full_sdata, benchmark):
+    """Bounding box and polygon queries of a whole ``SpatialData`` give the same result.
+
+    Queries ``full_sdata`` (images, labels, points, shapes and a table) with ``filter_table=True``, through
+    ``bounding_box_query``, ``SpatialData.query``/``query.bounding_box`` and ``polygon_query``/``query.polygon``, and
+    checks that all of them return identical objects.
+
+    Also a CodSpeed benchmark, through the ``benchmark`` fixture: the query with table filtering on a whole
+    ``SpatialData`` object is the path behind the slowdowns reported in #1177, #1279 and #1325. Only one bounding box
+    query and one polygon query are timed; the other queries and the comparisons are not.
+    """
     request = BoundingBoxRequest(
         target_coordinate_system="global",
         axes=("y", "x"),
         min_coordinate=np.array([2, 1]),
         max_coordinate=np.array([40, 60]),
     )
-    result0 = bounding_box_query(full_sdata, **request.to_dict(), filter_table=True)
+    polygon = Polygon([(1, 2), (60, 2), (60, 40), (1, 40)])
+
+    def bounding_box_and_polygon_query():
+        result0 = bounding_box_query(full_sdata, **request.to_dict(), filter_table=True)
+        result3 = polygon_query(full_sdata, polygon=polygon, target_coordinate_system="global", filter_table=True)
+        return result0, result3
+
+    result0, result3 = benchmark(bounding_box_and_polygon_query)
     # filter table is True by default when calling query(request)
     result1 = full_sdata.query(request, filter_table=True)
     result2 = full_sdata.query.bounding_box(**request.to_dict(), filter_table=True)
@@ -509,8 +526,6 @@ def test_query_spatial_data(full_sdata):
     assert_spatial_data_objects_are_identical(result0, result1)
     assert_spatial_data_objects_are_identical(result0, result2)
 
-    polygon = Polygon([(1, 2), (60, 2), (60, 40), (1, 40)])
-    result3 = polygon_query(full_sdata, polygon=polygon, target_coordinate_system="global", filter_table=True)
     result4 = full_sdata.query.polygon(polygon=polygon, target_coordinate_system="global", filter_table=True)
 
     assert_spatial_data_objects_are_identical(result0, result3, check_transformations=False)
@@ -542,8 +557,18 @@ def test_query_labels_without_annotated_instances(with_polygon_query: bool):
     assert len(queried.tables) == 0
 
 
+@pytest.mark.benchmark
 @pytest.mark.parametrize("with_polygon_query", [True, False])
 def test_query_filter_table(with_polygon_query: bool):
+    """``filter_table`` controls whether a spatial query also filters the annotating table.
+
+    Two circle elements are annotated by one table with three rows. A bounding box or polygon query that keeps one
+    circle returns a table with one row when ``filter_table=True`` and the unchanged three-row table when
+    ``filter_table=False``.
+
+    Also registered as a CodSpeed benchmark: table filtering after a spatial query was reported as slow in #1177 and
+    #1279.
+    """
     coords0 = np.array([[10, 10], [20, 20]])
     coords1 = np.array([[30, 30]])
     circles0 = ShapesModel.parse(coords0, geometry=0, radius=1)
@@ -692,8 +717,17 @@ def test_query_affine_transformation(full_sdata, with_polygon_query: bool, name:
         geopandas.testing.assert_geodataframe_equal(queried[name], queried_back[name])
 
 
+@pytest.mark.benchmark
 @pytest.mark.parametrize("with_polygon_query", [True, False])
 def test_query_points_multiple_partitions(points, with_polygon_query: bool):
+    """Querying points gives the same result whether the dask dataframe has one partition or ten.
+
+    Repartitions ``points_0`` into ten partitions and checks that a bounding box (or polygon) query returns the same
+    indices as the query on the original element.
+
+    Also registered as a CodSpeed benchmark: points queries were reported as slow and memory-hungry on large
+    datasets in #893 and #1207, and were sped up in #1104.
+    """
     p0 = points["points_0"]
     attrs = p0.attrs.copy()
     ddf = dd.from_pandas(p0.compute(), npartitions=10)

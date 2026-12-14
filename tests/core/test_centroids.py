@@ -174,7 +174,15 @@ def test_get_centroids_labels(
         assert np.allclose(centroids.compute().values, centroids_transformed)
 
 
+@pytest.mark.benchmark
 def test_get_centroids_labels_area(labels):
+    """``get_centroids(..., return_area=True)`` returns the pixel count of each label.
+
+    Compares the ``area`` column for a 2D labels element against the label counts from ``np.unique`` and checks that
+    the background label 0 is dropped.
+
+    Also registered as a CodSpeed benchmark: computing centroids of labels was reported as very slow in #936.
+    """
     # area for labels is the per-label pixel count; it rides along as a feature column of the Points.
     element = labels["labels2d"]
     centroids = get_centroids(element, return_area=True)
