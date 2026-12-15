@@ -502,8 +502,10 @@ def test_query_spatial_data(full_sdata, benchmark):
     checks that all of them return identical objects.
 
     Also a CodSpeed benchmark, through the ``benchmark`` fixture: the query with table filtering on a whole
-    ``SpatialData`` object is the path behind the slowdowns reported in #1177, #1279 and #1325. Only one bounding box
-    query and one polygon query are timed; the other queries and the comparisons are not.
+    ``SpatialData`` object is the path behind the slowdowns reported in #1177, #1279 and #1325. It tracks the
+    per-call cost of that path, not how it scales: the table has 100 rows with integer instance ids, so the slowdown
+    with string ids in #1279 and #1325 doesn't show here. Only one bounding box query and one polygon query are
+    timed; the other queries and the comparisons are not.
     """
     request = BoundingBoxRequest(
         target_coordinate_system="global",
@@ -567,7 +569,8 @@ def test_query_filter_table(with_polygon_query: bool):
     ``filter_table=False``.
 
     Also registered as a CodSpeed benchmark: table filtering after a spatial query was reported as slow in #1177 and
-    #1279.
+    #1279. With a three-row table it tracks the per-call cost of that path, not how it scales with the number of
+    instances.
     """
     coords0 = np.array([[10, 10], [20, 20]])
     coords1 = np.array([[30, 30]])

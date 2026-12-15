@@ -44,8 +44,9 @@ def test_join_using_string_instance_id_and_index(sdata_query_aggregation):
     the first five shapes of each element and checks the number of table rows after ``inner``, ``right_exclusive``
     and ``right`` joins.
 
-    Also registered as a CodSpeed benchmark: joins with string instance ids became quadratic in 0.8.0 (#1279, #1325),
-    since ``np.isin`` on object arrays compares every pair of ids.
+    Also registered as a CodSpeed benchmark. It tracks the per-call cost of joins with string instance ids on a
+    21-row table, not how they scale: the quadratic slowdown with string ids reported in #1279 and #1325 only shows
+    with thousands of instances, so this benchmark would not flag it.
     """
     sdata_query_aggregation["table"].obs["instance_id"] = [
         f"string_{i}" for i in sdata_query_aggregation["table"].obs["instance_id"]
