@@ -38,6 +38,7 @@ from spatialdata.models._utils import (
     TRANSFORM_KEY,
     MappingToCoordinateSystem_t,
     SpatialElement,
+    _check_nonempty_geometry,
     _validate_mapping_to_coordinate_system_type,
     convert_region_column_to_categorical,
 )
@@ -680,6 +681,7 @@ class ShapesModel:
         if not isinstance(gc, GeometryCollection):
             raise ValueError(f"`{data}` does not contain a `GeometryCollection`.")
         geo_df = GeoDataFrame({"geometry": gc.geoms})
+        _check_nonempty_geometry(geo_df["geometry"])
         if isinstance(geo_df["geometry"].iloc[0], Point):
             if radius is None:
                 raise ValueError("If `geometry` is `Circles`, `radius` must be provided.")
@@ -699,6 +701,7 @@ class ShapesModel:
     ) -> GeoDataFrame:
         if "geometry" not in data.columns:
             raise ValueError("`geometry` column not found in `GeoDataFrame`.")
+        _check_nonempty_geometry(data["geometry"])
         if isinstance(data["geometry"].iloc[0], Point) and cls.RADIUS_KEY not in data.columns:
             raise ValueError(f"Column `{cls.RADIUS_KEY}` not found.")
         _parse_transformations(data, transformations)

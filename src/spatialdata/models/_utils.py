@@ -165,9 +165,15 @@ def _(e: DataTree) -> tuple[str, ...]:
     raise ValueError("Spatialdata DataTree does not contain the scale0 key")
 
 
+def _check_nonempty_geometry(geometry: pd.Series[Any]) -> None:
+    if geometry.empty:
+        raise ValueError(f"Column `{geometry.name}` is empty.")
+
+
 @get_axes_names.register(GeoDataFrame)
 def _(e: GeoDataFrame) -> tuple[str, ...]:
     all_dims = (X, Y, Z)
+    _check_nonempty_geometry(e.geometry)
     n = get_coordinate_dimension(e.geometry.iloc[0])
     dims = all_dims[:n]
     if Z not in dims and Z in e.columns:

@@ -753,6 +753,19 @@ def test_points_and_shapes_conversions(shapes, points):
     assert t0 == t2
 
 
+@pytest.mark.parametrize("operation", [ShapesModel.parse, get_axes_names])
+def test_empty_shapes_geometry(operation: Callable[[GeoDataFrame], object]) -> None:
+    with pytest.raises(ValueError, match="Column `geometry` is empty"):
+        operation(GeoDataFrame(geometry=[]))
+
+
+def test_empty_geometry_collection(tmp_path: Path) -> None:
+    path = tmp_path / "empty.geojson"
+    path.write_text('{"type": "GeometryCollection", "geometries": []}', encoding="utf-8")
+    with pytest.raises(ValueError, match="Column `geometry` is empty"):
+        ShapesModel.parse(path)
+
+
 def test_model_polygon_z():
     import geopandas as gpd
     from shapely.geometry import Polygon
