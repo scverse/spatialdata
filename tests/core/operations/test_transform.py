@@ -200,6 +200,8 @@ def test_transform_points(points: SpatialData):
     for k in keys0:
         p0 = points.points[k]
         p1 = new_points.points[k]
+        assert list(sdata_transformed.points[k].columns) == list(p0.columns)
+        assert list(p1.columns) == list(p0.columns)
         axes0 = get_axes_names(p0)
         axes1 = get_axes_names(p1)
         assert axes0 == axes1
