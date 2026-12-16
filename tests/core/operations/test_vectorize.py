@@ -15,7 +15,7 @@ from spatialdata._core.operations.vectorize import (
     to_polygons,
 )
 from spatialdata.datasets import blobs
-from spatialdata.models.models import ShapesModel
+from spatialdata.models.models import Labels2DModel, ShapesModel
 from spatialdata.testing import assert_elements_are_identical
 
 
@@ -50,6 +50,21 @@ def test_labels_2d_to_polygons(sdata, is_multiscale: bool) -> None:
     new_polygons.loc[unique[1:], "pixel_count"] = counts[1:]
 
     assert ((new_polygons.area - new_polygons.pixel_count) / new_polygons.pixel_count < 0.01).all()
+
+
+@pytest.mark.parametrize("is_multiscale", [False, True])
+def test_boolean_labels_to_polygons(is_multiscale: bool) -> None:
+    mask = np.zeros((12, 12), dtype=bool)
+    mask[2:8, 2:8] = True
+    mask[9:11, 9:11] = True
+    scale_factors = [2] if is_multiscale else None
+    labels = Labels2DModel.parse(mask, chunks=(6, 6), scale_factors=scale_factors)
+    integer_labels = Labels2DModel.parse(mask.astype(np.uint8), chunks=(6, 6), scale_factors=scale_factors)
+
+    polygons = to_polygons(labels)
+
+    assert list(polygons.index) == [1]
+    assert_elements_are_identical(polygons, to_polygons(integer_labels))
 
 
 def test_chunked_labels_2d_to_polygons(sdata) -> None:
