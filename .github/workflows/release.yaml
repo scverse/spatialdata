@@ -20,6 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # hatch-vcs gets spatialdata's version from the git tags, so building it needs the full history.
+          # `filter: blob:none` keeps that cheap: file contents are only downloaded when needed.
           filter: blob:none
           fetch-depth: 0
           persist-credentials: false

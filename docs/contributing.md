@@ -212,6 +212,55 @@ The purpose of this check is to detect incompatibilities of new package versions
 The CI job is defined in `.github/workflows/test.yaml`, however the single point of truth for CI jobs is the Hatch test matrix defined in `pyproject.toml`.
 This means that local testing via hatch and remote testing on CI tests against the same python versions and uses the same environments.
 
+### Benchmarks
+
+Some tests are also benchmarks: they are marked with `@pytest.mark.benchmark` or use the `benchmark` fixture.
+The Benchmarks workflow (`.github/workflows/benchmark.yaml`) runs them with [CodSpeed][] on every pull request and on every push to `main`.
+CodSpeed then comments on the pull request with any performance change compared with `main`; see the results on the [spatialdata CodSpeed page][codspeed-spatialdata].
+This check is informational: a reported regression doesn’t block merging, but please look into it.
+
+To run the benchmarks locally:
+
+:::::{tab-set}
+::::{tab-item} Hatch
+:sync: hatch
+
+```bash
+hatch run codspeed:run
+```
+::::
+
+::::{tab-item} uv
+:sync: uv
+
+```bash
+uv run --group codspeed pytest tests --ignore=tests/dataloader --codspeed
+```
+::::
+
+::::{tab-item} Pip
+:sync: pip
+
+```bash
+source .venv/bin/activate
+pip install --group codspeed -e .  # needs pip >= 25.1
+pytest tests --ignore=tests/dataloader --codspeed
+```
+::::
+:::::
+
+Locally, `--codspeed` measures wall-clock time on your machine, so the numbers are only rough.
+On CI, CodSpeed measures CPU instructions in a simulated environment, which gives results that are comparable between runs.
+
+When you fix a performance issue, consider marking its regression test with `@pytest.mark.benchmark` and mentioning the issue in the test’s docstring.
+The marker times the whole test.
+To time only part of it, for example when the test also runs slow setup or comparisons, pass that part to the `benchmark` fixture instead: `result = benchmark(func, *args)`.
+Benchmarks run without `tests/dataloader`, whose tests need torch.
+Keep benchmarks fast, and make sure they can run several times in a row: CodSpeed may run the test body more than once, so a benchmark must not, for example, write to a fixed path or patch the same object twice.
+
+[CodSpeed]: https://codspeed.io/
+[codspeed-spatialdata]: https://codspeed.io/scverse/spatialdata
+
 ### Integration testing
 
 Cross-repo integration testing is available in the [spatialdata-integration-testing][] repo.
@@ -372,6 +421,7 @@ For debugging, see the resources from [Scientific Python](https://lectures.scien
 To find out the time or memory performance of your code, profilers can help.
 Again, there are resources from [Scientific Python](https://lectures.scientific-python.org/advanced/optimizing/index.html), [napari](https://napari.org/stable/developers/contributing/performance/index.html), [PyCharm](https://www.jetbrains.com/help/pycharm/profiler.html) and [Dask](https://distributed.dask.org/en/latest/diagnosing-performance.html).
 The `benchmark` dependency group and the `profiling` pixi environment declared in `pyproject.toml` provide [asv][], [memray][] and [py-spy][]; see `benchmarks/README.md` for how to run the benchmark suite.
+The asv suite in `benchmarks/` is for exploring performance across options and data sizes; for tracking regressions on CI, see [benchmarks](#benchmarks).
 
 [asv]: https://asv.readthedocs.io/
 [memray]: https://bloomberg.github.io/memray/
