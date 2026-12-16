@@ -7,7 +7,8 @@ import pooch
 import pytest
 
 from spatialdata import SpatialData, read_zarr
-from spatialdata.datasets import _cache_dir, _shipped_registry, blobs, cells, raccoon
+from spatialdata.datasets import blobs, cells, raccoon
+from spatialdata.datasets._registry import _cache_dir, _shipped_registry
 
 
 def test_datasets() -> None:

@@ -206,7 +206,7 @@ def concatenate(
                 else:
                     merged_tables[k] = v
 
-    resolved_attrs_merge = resolve_merge_strategy(attrs_merge)
+    resolved_attrs_merge = attrs_merge if callable(attrs_merge) else resolve_merge_strategy(attrs_merge)
     attrs = resolved_attrs_merge([sdata.attrs for sdata in sdatas])
 
     sdata = SpatialData(
