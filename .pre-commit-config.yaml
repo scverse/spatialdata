@@ -5,6 +5,9 @@ default_stages:
   - pre-commit
   - pre-push
 minimum_pre_commit_version: 2.16.0
+# Reference stores: committed as generated and checked against the sha256 sums in their manifest.json,
+# so formatters must not change them (see tests/data/reference_stores/README.md).
+exclude: ^tests/data/reference_stores/
 repos:
   - repo: https://github.com/biomejs/pre-commit
     rev: v2.6.9

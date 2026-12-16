@@ -1,0 +1,90 @@
+name: Reference stores mirror
+
+# Compares the published reference stores (https://exampledata.scverse.org/spatialdata/reference_stores/)
+# with the committed ones in tests/data/reference_stores/, twice a month. Opens an issue, or comments on
+# the open one, when they differ; closes it when they match again.
+#
+# On pull requests that change the folder, checks only that published zips and requirements.txt files
+# stay unchanged: new stores are published after the merge, so the full comparison would always differ.
+
+on:
+  schedule:
+    - cron: "0 4 1,15 * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - tests/data/reference_stores/**
+
+permissions: {}
+
+env:
+  ISSUE_TITLE: The published reference stores differ from the committed ones
+
+jobs:
+  published-unchanged:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Check that published stores are unchanged
+        run: |
+          uv run --no-project --python 3.12 python tools/reference_stores/check_mirror.py --published-unchanged \
+            --report "$GITHUB_STEP_SUMMARY"
+
+  check:
+    if: github.repository == 'scverse/spatialdata' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write # open, comment on and close the issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+      - name: Compare the mirror with the committed stores
+        id: compare
+        run: |
+          uv run --no-project --python 3.12 python tools/reference_stores/check_mirror.py \
+            --report "$RUNNER_TEMP/report.md"
+      - name: Find the open issue
+        id: issue
+        if: always() && steps.compare.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$ISSUE_TITLE\" in:title" \
+            --json number,title --jq 'map(select(.title == env.ISSUE_TITLE))[0].number // empty')
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+      - name: Open or update the issue
+        if: failure() && steps.compare.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> "$RUNNER_TEMP/report.md"
+          if [ -n "$NUMBER" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/report.md"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/report.md"
+          fi
+      - name: Close the issue
+        if: success() && steps.issue.outputs.number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ steps.issue.outputs.number }}
+        run: |
+          gh issue close "$NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --comment "The published reference stores match the committed ones again (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."
