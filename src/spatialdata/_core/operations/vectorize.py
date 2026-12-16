@@ -268,6 +268,9 @@ def _vectorize_mask(
     if mask.max() == 0:
         return GeoDataFrame({"label": []}, geometry=[])
 
+    # A boolean label image has one foreground label, even for disconnected regions.
+    if mask.dtype == bool:
+        mask = mask.astype(np.uint8)
     regions = skimage.measure.regionprops(mask)
 
     return GeoDataFrame(
