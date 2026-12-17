@@ -103,6 +103,9 @@ def _(
         xdata = v[0]
         # can be slow
         instances = da.unique(xdata.data).compute()
+    if instances.dtype == bool:
+        # boolean labels: False is the background (0) and True the label 1
+        instances = instances.astype(np.uint8)
     index: pd.Index = pd.Index(np.sort(instances))
     if not return_background and 0 in index:
         without_background: pd.Index = index.drop([0])  # drop the background label

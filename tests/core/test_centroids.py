@@ -174,6 +174,25 @@ def test_get_centroids_labels(
         assert np.allclose(centroids.compute().values, centroids_transformed)
 
 
+@pytest.mark.parametrize("is_multiscale", [False, True])
+@pytest.mark.parametrize("return_background", [False, True])
+def test_get_centroids_labels_boolean(is_multiscale: bool, return_background: bool):
+    # boolean labels: False is the background (0) and True the label 1, as in the same labels as uint8
+    array = np.zeros((10, 10), dtype=bool)
+    array[2:5, 2:5] = True
+    scale_factors = [2] if is_multiscale else None
+    element = Labels2DModel.parse(array, dims=("y", "x"), scale_factors=scale_factors)
+    reference = Labels2DModel.parse(array.astype(np.uint8), dims=("y", "x"), scale_factors=scale_factors)
+
+    centroids = get_centroids(element, return_background=return_background).compute()
+    expected = get_centroids(reference, return_background=return_background).compute()
+    pd.testing.assert_frame_equal(centroids, expected)
+
+    instances = get_element_instances(element, return_background=return_background)
+    pd.testing.assert_index_equal(instances, get_element_instances(reference, return_background=return_background))
+    assert instances.tolist() == ([0, 1] if return_background else [1])
+
+
 def test_get_centroids_labels_area(labels):
     # area for labels is the per-label pixel count; it rides along as a feature column of the Points.
     element = labels["labels2d"]
