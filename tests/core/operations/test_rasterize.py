@@ -16,7 +16,7 @@ from spatialdata import SpatialData, get_extent
 from spatialdata._core.operations.rasterize import rasterize
 from spatialdata._core.query.relational_query import get_element_instances
 from spatialdata._utils import get_pyramid_levels
-from spatialdata.models import PointsModel, ShapesModel, TableModel, get_axes_names
+from spatialdata.models import Labels2DModel, PointsModel, ShapesModel, TableModel, get_axes_names
 from spatialdata.models._utils import get_spatial_axes
 from spatialdata.transformations import MapAxis
 from tests.conftest import _get_images, _get_labels
@@ -157,6 +157,45 @@ def test_rasterize_labels_value_key_specified():
     # background pixels
     values = set(np.unique(result).tolist())
     assert values == {True, False}, values
+
+
+def _rasterize_annotated_labels(value_key: str, obs: dict[str, object], return_regions_as_labels: bool) -> DataArray:
+    labels = Labels2DModel.parse(np.array([[0, 1, 2], [3, 4, 0]], dtype=np.uint16))
+    table = TableModel.parse(
+        AnnData(obs=pd.DataFrame({"region": pd.Categorical(["labels"] * len(obs["instance_id"])), **obs})),
+        region="labels",
+        region_key="region",
+        instance_key="instance_id",
+    )
+    result = rasterize(
+        "labels",
+        sdata=SpatialData(labels={"labels": labels}, tables={"table": table}),
+        axes=("x", "y"),
+        min_coordinate=[0, 0],
+        max_coordinate=[3, 2],
+        target_coordinate_system="global",
+        target_unit_to_pixels=1,
+        value_key=value_key,
+        table_name="table",
+        return_regions_as_labels=return_regions_as_labels,
+    )
+    assert isinstance(result, DataArray)
+    return result
+
+
+@pytest.mark.parametrize("return_regions_as_labels", [True, False])
+def test_rasterize_labels_by_categorical_column(return_regions_as_labels: bool):
+    obs = {"instance_id": [1, 2, 3, 4], "cell_type": pd.Categorical(["b", "a", "b", None])}
+    result = _rasterize_annotated_labels("cell_type", obs, return_regions_as_labels)
+    np.testing.assert_array_equal(result.data.squeeze(), [[0, 2, 1], [2, 0, 0]])
+    assert result.attrs["label_index_to_category"] == {1: "a", 2: "b"}
+
+
+def test_rasterize_labels_missing_from_table():
+    # label 2 lies within the annotated ids, label 4 above them
+    obs = {"instance_id": [1, 3], "score": [10.0, 30.0]}
+    result = _rasterize_annotated_labels("score", obs, return_regions_as_labels=False)
+    np.testing.assert_array_equal(result.data.squeeze(), [[0, 10, 0], [30, 0, 0]])
 
 
 def test_rasterize_points_shapes_with_string_index(points, shapes):

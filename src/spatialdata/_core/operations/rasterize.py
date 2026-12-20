@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple, assert_never, assert_type, cast
 
 import numpy as np
+import pandas as pd
 from dask.array import Array as DaskArray
 from dask.dataframe import DataFrame as DaskDataFrame
 from geopandas import GeoDataFrame
@@ -355,11 +356,22 @@ def rasterize(
             element_name = data if isinstance(data, str) else None
             kwargs = {"sdata": sdata, "element_name": element_name} if element_name is not None else {"element": data}
             values = get_values(value_key, table_name=table_name, **kwargs).iloc[:, 0]  # type: ignore[arg-type, union-attr]
-            max_index: int = np.max(values.index)
+            label_index_to_category = None
+            if isinstance(values.dtype, pd.CategoricalDtype):
+                categories = values.cat.categories
+                label_index_to_category = dict(enumerate(categories, start=1))
+                # missing values have code -1 and become background
+                codes = values.cat.codes.to_numpy(dtype=np.int64) + 1
+                values = pd.Series(codes.astype(_get_uint_dtype(len(categories))), index=values.index)
+            max_index = int(np.max(values.index))
             dtype = cast(DTypeLike, values.dtype)  # FIXME: try to assert instead
-            assigner = np.zeros(max_index + 1, dtype=dtype)
+            # the last entry stays 0, for the labels above max_index, which the table does not annotate
+            assigner = np.zeros(max_index + 2, dtype=dtype)
             assigner[values.index] = values
-            rasterized = model.parse(assigner[rasterized], transformations=transformations)
+            label_ids = np.minimum(rasterized.astype(np.int64), max_index + 1)
+            rasterized = model.parse(assigner[label_ids], transformations=transformations)
+            if label_index_to_category is not None:
+                rasterized.attrs["label_index_to_category"] = label_index_to_category
         return rasterized
     if model in (PointsModel, ShapesModel):
         assert not isinstance(parsed_data, DataArray | DataTree)
