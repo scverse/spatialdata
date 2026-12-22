@@ -189,7 +189,8 @@ def check_key_is_case_insensitively_unique(key: str, other_keys: set[str | None]
     ```
     """
     normalized_key = key.lower()
-    if normalized_key in other_keys:
+    normalized_other_keys = {other.lower() for other in other_keys if other is not None}
+    if normalized_key in normalized_other_keys:
         raise ValueError(
             f"Key `{key}` is not unique as it exists with a different element type, or another "
             f"case-variant of it exists."
