@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from spatialdata._core.validation import ValidationError, raise_validation_errors
+from spatialdata._core.validation import (
+    ValidationError,
+    check_key_is_case_insensitively_unique,
+    raise_validation_errors,
+)
 
 
 def test_raise_validation_errors():
@@ -29,3 +33,13 @@ def test_raise_validation_errors_does_not_catch_other_errors():
             ...
             with collect_error:
                 raise RuntimeError("Not to be collected as ValidationError")
+
+
+@pytest.mark.parametrize(("existing", "new"), [("img", "IMG"), ("IMG", "img")])
+def test_case_variant_of_existing_key_is_rejected(existing, new):
+    with pytest.raises(ValueError, match="case-variant"):
+        check_key_is_case_insensitively_unique(new, {existing})
+
+
+def test_different_key_is_accepted():
+    check_key_is_case_insensitively_unique("cells", {"IMG"})
