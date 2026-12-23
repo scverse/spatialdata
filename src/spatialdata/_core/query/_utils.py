@@ -104,7 +104,8 @@ def _create_slices_and_translation(
         for j in range(n_dims):
             slices[i, j, 0] = min_values[i, j]
             slices[i, j, 1] = max_values[i, j]
-            translation_vectors[i, j] = np.ceil(max(min_values[i, j], 0))
+            # pixel k has its center at k + 0.5: this is the index of the first pixel selected by the slice
+            translation_vectors[i, j] = np.ceil(max(min_values[i, j] - 0.5, 0))
 
     return slices, translation_vectors
 

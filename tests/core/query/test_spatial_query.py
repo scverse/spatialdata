@@ -11,7 +11,7 @@ import xarray
 from anndata import AnnData
 from dask.dataframe import DataFrame as DaskDataFrame
 from geopandas import GeoDataFrame
-from shapely import MultiPolygon, Point, Polygon
+from shapely import MultiPolygon, Point, Polygon, box
 from xarray import DataArray, DataTree
 
 from spatialdata._core.data_extent import get_extent
@@ -33,7 +33,7 @@ from spatialdata.models import (
 )
 from spatialdata.models.models import ATTRS_KEY
 from spatialdata.testing import assert_spatial_data_objects_are_identical
-from spatialdata.transformations import Identity, MapAxis, set_transformation
+from spatialdata.transformations import Identity, MapAxis, get_transformation, set_transformation
 from tests.conftest import _make_points, _make_squares
 
 
@@ -376,6 +376,32 @@ def test_query_raster(
                 np.testing.assert_allclose(xdata, expected_image)
         else:
             raise ValueError("Unexpected type")
+
+
+@pytest.mark.parametrize("scale_factors", [None, [2, 2]])
+@pytest.mark.parametrize("xmin", [0.2, 2.0, 2.3, 2.5, 2.6])
+@pytest.mark.parametrize("with_polygon_query", [True, False])
+def test_query_raster_translation_non_integer_bounds(
+    scale_factors: list[int] | None, xmin: float, with_polygon_query: bool
+) -> None:
+    """The translation of a cropped raster is the index of its first pixel.
+
+    Regression test for https://github.com/scverse/spatialdata/issues/1203.
+    """
+    # the value of each pixel is its x index
+    data = np.tile(np.arange(10.0), (1, 10, 1))
+    image = Image2DModel.parse(data, scale_factors=scale_factors)
+
+    if with_polygon_query:
+        result = polygon_query(image, polygon=box(xmin, 0, 8, 10), target_coordinate_system="global")
+    else:
+        result = bounding_box_query(
+            image, axes=("x", "y"), min_coordinate=[xmin, 0], max_coordinate=[8, 10], target_coordinate_system="global"
+        )
+
+    xdata = result["scale0"]["image"] if isinstance(result, DataTree) else result
+    matrix = get_transformation(result, "global").to_affine_matrix(input_axes=("x", "y"), output_axes=("x", "y"))
+    assert matrix[0, 2] == xdata.data[0, 0, 0].compute()
 
 
 @pytest.mark.parametrize("is_bb_3d", [True, False])
