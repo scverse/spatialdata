@@ -1952,7 +1952,7 @@ class SpatialData:
     @tables.setter
     def tables(self, tables: dict[str, AnnData]) -> None:
         """Set tables."""
-        self._shared_keys = self._shared_keys - set(self._tables.keys())
+        self._shared_keys.difference_update(self._tables.keys())
         self._tables = Tables(shared_keys=self._shared_keys)
         for k, v in tables.items():
             TableModel.validate(v)
@@ -2015,7 +2015,7 @@ class SpatialData:
     @images.setter
     def images(self, images: dict[str, Raster_T]) -> None:
         """Set images."""
-        self._shared_keys = self._shared_keys - set(self._images.keys())
+        self._shared_keys.difference_update(self._images.keys())
         self._images = Images(shared_keys=self._shared_keys)
         for k, v in images.items():
             self._images[k] = v
@@ -2028,7 +2028,7 @@ class SpatialData:
     @labels.setter
     def labels(self, labels: dict[str, Raster_T]) -> None:
         """Set labels."""
-        self._shared_keys = self._shared_keys - set(self._labels.keys())
+        self._shared_keys.difference_update(self._labels.keys())
         self._labels = Labels(shared_keys=self._shared_keys)
         for k, v in labels.items():
             self._labels[k] = v
@@ -2041,7 +2041,7 @@ class SpatialData:
     @points.setter
     def points(self, points: dict[str, DaskDataFrame]) -> None:
         """Set points."""
-        self._shared_keys = self._shared_keys - set(self._points.keys())
+        self._shared_keys.difference_update(self._points.keys())
         self._points = Points(shared_keys=self._shared_keys)
         for k, v in points.items():
             self._points[k] = v
@@ -2054,7 +2054,7 @@ class SpatialData:
     @shapes.setter
     def shapes(self, shapes: dict[str, GeoDataFrame]) -> None:
         """Set shapes."""
-        self._shared_keys = self._shared_keys - set(self._shapes.keys())
+        self._shared_keys.difference_update(self._shapes.keys())
         self._shapes = Shapes(shared_keys=self._shared_keys)
         for k, v in shapes.items():
             self._shapes[k] = v

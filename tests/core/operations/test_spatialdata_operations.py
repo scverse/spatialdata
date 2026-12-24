@@ -127,6 +127,22 @@ def test_element_names_unique() -> None:
     assert "table" not in sdata._shared_keys
 
 
+@pytest.mark.parametrize("element_type", ["images", "labels", "points", "shapes", "tables"])
+def test_element_names_unique_after_replacing_elements(full_sdata: SpatialData, element_type: str) -> None:
+    # https://github.com/scverse/spatialdata/issues/1212
+    old_name, element = next(iter(getattr(full_sdata, element_type).items()))
+    others = full_sdata.shapes if element_type != "shapes" else full_sdata.points
+    other_element = next(iter(others.values()))
+
+    setattr(full_sdata, element_type, {"new": element})
+
+    # the new name is taken also for the other element types
+    with pytest.raises(KeyError, match="`new` is not unique"):
+        others["new"] = other_element
+    # the name of the replaced element is available again
+    others[old_name] = other_element
+
+
 def test_element_type_from_element_name(points: SpatialData) -> None:
     with pytest.raises(ValueError, match="not found in SpatialData object."):
         points._element_type_from_element_name("invalid")
