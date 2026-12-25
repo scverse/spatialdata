@@ -159,7 +159,7 @@ class RasterSchema:
             will be transposed to match the order.
         c_coords
             Channel names of image data. Must be equal to the length of dimension 'c'. Only supported for `Image`
-            models.
+            models. If `None` and the data is a :class:`xarray.DataArray` with channel names, those are kept.
         transformations
             Dictionary of transformations to apply to the data. The key is the name of the target coordinate system,
             the value is the transformation to apply. By default, a single `Identity` transformation mapping to the
@@ -243,6 +243,9 @@ class RasterSchema:
                 raise ValueError(f"Wrong `dims`: {parsed_dims}. Expected {cls.dims}.")
             _reindex = lambda d: d
             array = data
+            # to_spatial_image() would otherwise replace the channel names of the data with 0..n-1
+            if c_coords is None and C in cls.dims and C in data.coords:
+                c_coords = data.coords[C].values.tolist()
         # if there are no dims in the data, use the model's dims or provided dims
         elif isinstance(data, np.ndarray | DaskArray):
             array = data if isinstance(data, DaskArray) else from_array(data)  # numpy -> dask
