@@ -31,7 +31,7 @@ from spatialdata._core.spatialdata import SpatialData
 from spatialdata._core.validation import ValidationError
 from spatialdata._types import ArrayLike
 from spatialdata.config import LARGE_CHUNK_THRESHOLD_BYTES
-from spatialdata.models import get_table_keys
+from spatialdata.models import get_channel_names, get_table_keys
 from spatialdata.models._utils import (
     force_2d,
     points_dask_dataframe_to_geopandas,
@@ -934,6 +934,21 @@ def test_c_coords_2d(scale_factors: list[int] | None):
             c_coords=["1st", "2nd", "3rd", "too_much"],
             scale_factors=scale_factors,
         )
+
+
+@pytest.mark.parametrize("scale_factors", [None, [2]])
+@pytest.mark.parametrize(
+    ("model", "dims"), [(Image2DModel, ("c", "y", "x")), (Image2DModel, ("y", "x", "c")), (Image3DModel, "czyx")]
+)
+def test_parse_keeps_channel_names_of_dataarray(
+    model: type[Image2DModel | Image3DModel], dims: tuple[str, ...] | str, scale_factors: list[int] | None
+):
+    names, new_names = ["DAPI", "CD3", "CD8"], ["1st", "2nd", "3rd"]
+    data = DataArray(np.zeros([3 if dim == "c" else 8 for dim in dims]), dims=tuple(dims), coords={"c": names})
+
+    assert get_channel_names(model.parse(data, scale_factors=scale_factors)) == names
+    # names passed explicitly take precedence
+    assert get_channel_names(model.parse(data, c_coords=new_names, scale_factors=scale_factors)) == new_names
 
 
 @pytest.mark.parametrize("model", [Labels2DModel, Labels3DModel])

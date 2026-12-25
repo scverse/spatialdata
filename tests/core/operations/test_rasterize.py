@@ -16,7 +16,7 @@ from spatialdata import SpatialData, get_extent
 from spatialdata._core.operations.rasterize import rasterize
 from spatialdata._core.query.relational_query import get_element_instances
 from spatialdata._utils import get_pyramid_levels
-from spatialdata.models import PointsModel, ShapesModel, TableModel, get_axes_names
+from spatialdata.models import PointsModel, ShapesModel, TableModel, get_axes_names, get_channel_names
 from spatialdata.models._utils import get_spatial_axes
 from spatialdata.transformations import MapAxis
 from tests.conftest import _get_images, _get_labels
@@ -297,7 +297,9 @@ def test_rasterize_shapes():
         target_unit_to_pixels=1,
         value_key="cat_values",
         return_single_channel=False,
-    ).data.compute()
+    )
+    assert get_channel_names(res) == gdf["cat_values"].cat.categories.tolist()
+    res = res.data.compute()
 
     assert res.shape == (2, 40, 50)
     assert res[0].max() == 2
