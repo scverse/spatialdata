@@ -1133,7 +1133,7 @@ class TableModel:
         instance_col = data.obs[attr[cls.INSTANCE_KEY]]
         dtype = instance_col.dtype
 
-        _INT_TYPES = [int, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64]
+        _INT_TYPES = [int, np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64]
 
         def _is_int_or_str_dtype(d: DtypeObj) -> bool:
             return d in _INT_TYPES or isinstance(d, pd.StringDtype)
@@ -1150,7 +1150,7 @@ class TableModel:
 
         if not is_valid:
             raise TypeError(
-                f"Only integer (int, np.int16, np.int32, np.int64, and uint equivalents), string "
+                f"Only integer (int, np.int8, np.int16, np.int32, np.int64, and uint equivalents), string "
                 f"(including pandas StringDtype and object dtype with string values), or categorical "
                 f"with integer/string categories allowed as dtype for instance_key column in obs. "
                 f"Dtype found to be {dtype}"

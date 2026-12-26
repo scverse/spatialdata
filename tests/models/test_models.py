@@ -502,6 +502,8 @@ class TestModels:
                 False,
             ),
             # integer dtype: accepted
+            ([0, 1, 2, 3, 127], np.int8, True),
+            ([0, 1, 2, 3, 255], np.uint8, True),
             ([0, 1, 2, 3, 4], np.int64, True),
             # float dtype: rejected
             ([0.0, 1.0, 2.0, 3.0, 4.0], np.float64, False),
