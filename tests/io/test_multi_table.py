@@ -254,6 +254,49 @@ def test_concatenate_sdata_multitables():
     assert all(merged_sdata.tables["table2"].obs.region.unique() == ["multipoly_1", "multipoly_2", "multipoly_3"])
 
 
+@pytest.mark.parametrize("keys", [None, ["first", "second", "third"]])
+def test_concatenate_partially_shared_tables(keys: list[str] | None) -> None:
+    sdatas = [
+        SpatialData(
+            shapes={region: test_shapes["poly"]},
+            tables={name: _get_table(region=region) for name in names},
+        )
+        for region, names in [("left", ("a", "b")), ("middle", ("a", "c")), ("right", ("a", "b"))]
+    ]
+
+    merged = concatenate(sdatas, concatenate_tables=True, label="source", keys=keys, index_unique="-")
+
+    assert {name: table.obs.region.unique().tolist() for name, table in merged.tables.items()} == {
+        "a": ["left", "middle", "right"],
+        "b": ["left", "right"],
+        "c": ["middle"],
+    }
+    sources = keys or ["0", "1", "2"]
+    assert merged.tables["a"].obs["source"].unique().tolist() == sources
+    assert merged.tables["b"].obs["source"].tolist() == [sources[0]] * 100 + [sources[2]] * 100
+    assert merged.tables["b"].obs_names[100] == f"0-{sources[2]}"
+
+
+@pytest.mark.parametrize("existing_first", [True, False])
+def test_concatenate_preserves_existing_suffixes(existing_first: bool) -> None:
+    first, second = (SpatialData(tables={"table": _get_table(region=None)}) for _ in range(2))
+    existing = SpatialData(shapes={"TABLE_2": test_shapes["poly"]}, tables={"table_0": _get_table(region=None)})
+    sdatas = [existing, first, second] if existing_first else [first, second, existing]
+
+    with pytest.warns(UserWarning, match="Duplicate table names found"):
+        merged = concatenate(sdatas)
+
+    assert set(merged.tables) == {"table_0", "table_1", "table_3"}
+    assert_equal(merged.tables["table_0"], existing.tables["table_0"])
+    assert_equal(merged.tables["table_1"], first.tables["table"])
+    assert_equal(merged.tables["table_3"], second.tables["table"])
+
+
+def test_concatenate_tables_from_generator() -> None:
+    sdatas = (SpatialData(tables={name: _get_table(region=None)}) for name in ("first", "second"))
+    assert list(concatenate(sdatas).tables) == ["first", "second"]
+
+
 def test_static_set_annotation_target():
     test_sdata = SpatialData(
         shapes={
