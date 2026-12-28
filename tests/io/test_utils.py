@@ -164,3 +164,37 @@ def test_repr_points_shows_row_count():
         r = repr(sdata)
         assert f"({n_rows}," in r, f"expected row count {n_rows} in repr, got: {r}"
         assert "<Delayed>" not in r, f"repr still contains <Delayed>: {r}"
+
+
+def test_repr_filtered_points_shows_delayed():
+    """repr() must not report raw parquet row counts after lazy filtering, concat, or head."""
+    from spatialdata._core.spatialdata import _is_unfiltered_parquet_read
+
+    with tempfile.TemporaryDirectory() as tmp:
+        n_rows = 100
+        df = pd.DataFrame({"x": np.arange(float(n_rows)), "y": np.arange(float(n_rows))})
+        zarr_path = os.path.join(tmp, "store.zarr")
+        SpatialData(points={"pts": PointsModel.parse(df)}).write(zarr_path)
+        sdata = read_zarr(zarr_path)
+
+        parquet_path = os.path.join(zarr_path, "points", "pts", "points.parquet")
+        sdata.points["filtered"] = PointsModel.parse(sdata["pts"][sdata["pts"].x > 90])
+        sdata.points["head"] = PointsModel.parse(sdata["pts"].head(10, compute=False))
+        sdata.points["concat"] = PointsModel.parse(dd.concat([sdata["pts"], sdata["pts"]], ignore_order=True))
+
+        # Parquet filter pushdown is checked via the helper directly because get_dask_backing_files()
+        # (called by is_self_contained() inside repr()) does not support filtered parquet tasks yet.
+        pfilter = PointsModel.parse(dd.read_parquet(parquet_path, filters=[("x", ">", 90)]))
+        assert _is_unfiltered_parquet_read(sdata["pts"]) is True
+        assert _is_unfiltered_parquet_read(pfilter) is False
+
+        lines = repr(sdata).splitlines()
+        pts_line = next(line for line in lines if "'pts':" in line)
+        filtered_line = next(line for line in lines if "'filtered':" in line)
+        head_line = next(line for line in lines if "'head':" in line)
+        concat_line = next(line for line in lines if "'concat':" in line)
+
+        assert f"({n_rows}, 2)" in pts_line
+        assert "(<Delayed>, 2)" in filtered_line
+        assert "(<Delayed>, 2)" in head_line
+        assert "(<Delayed>, 2)" in concat_line
