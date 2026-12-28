@@ -968,17 +968,14 @@ def _get_current_output_axes(
     if isinstance(transformation, Identity | Translation | Scale):
         return input_axes
     elif isinstance(transformation, MapAxis):
-        map_axis_input_axes = set(transformation.map_axis.values())
-        set(transformation.map_axis.keys())
-        to_return = []
-        for ax in input_axes:
-            if ax not in map_axis_input_axes:
-                assert ax not in to_return
-                to_return.append(ax)
-            else:
-                mapped = [ax_out for ax_out, ax_in in transformation.map_axis.items() if ax_in == ax]
-                assert all(ax_out not in to_return for ax_out in mapped)
-                to_return.extend(mapped)
+        # MapAxis never drops an axis: output axes that are not keys of
+        # map_axis are passed through unchanged (see MapAxis.to_affine_matrix),
+        # and keys that are not input axes are added. So the output axes are
+        # the input axes plus any new axes introduced by the mapping.
+        to_return = list(input_axes)
+        for ax_out in transformation.map_axis:
+            if ax_out not in to_return:
+                to_return.append(ax_out)
         return tuple(to_return)
     elif isinstance(transformation, Affine):
         to_return = []
