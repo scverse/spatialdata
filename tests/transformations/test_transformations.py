@@ -185,6 +185,12 @@ def test_map_axis_partial_in_sequence():
         Sequence([map_axis]).to_affine_matrix(input_axes=("x", "y", "z"), output_axes=("x", "y", "z")),
         map_axis.to_affine_matrix(input_axes=("x", "y", "z"), output_axes=("x", "y", "z")),
     )
+    # a MapAxis can also introduce an axis that was not in the input
+    map_axis = MapAxis({"z": "x"})
+    assert np.allclose(
+        Sequence([map_axis]).to_affine_matrix(input_axes=("x",), output_axes=("x", "z")),
+        map_axis.to_affine_matrix(input_axes=("x",), output_axes=("x", "z")),
+    )
 
 
 def test_translation():
