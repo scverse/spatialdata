@@ -60,6 +60,17 @@ if TYPE_CHECKING:
     )
 
 
+def _is_unfiltered_parquet_read(df: DaskDataFrame) -> bool:
+    """Return True if ``df`` is a direct, unfiltered parquet read (allowing column-only wrappers)."""
+    from dask.dataframe.dask_expr._expr import ColumnsSetter, Projection
+    from dask.dataframe.dask_expr.io.parquet import ReadParquet
+
+    expr = df.expr
+    while isinstance(expr, ColumnsSetter | Projection):
+        expr = expr.frame
+    return isinstance(expr, ReadParquet) and expr.filters is None
+
+
 class SpatialData:
     """
     The SpatialData object.
@@ -2134,9 +2145,10 @@ class SpatialData:
                     from spatialdata._io._utils import get_dask_backing_files
 
                     length: int | None = None
-                    backing_files = get_dask_backing_files(v)
-                    if backing_files:
-                        length = sum(pq.read_metadata(f).num_rows for f in backing_files)
+                    if _is_unfiltered_parquet_read(v):
+                        backing_files = get_dask_backing_files(v)
+                        if backing_files:
+                            length = sum(pq.read_metadata(f).num_rows for f in backing_files)
 
                     n = len(get_axes_names(v))
                     dim_string = f"({n}D points)"
