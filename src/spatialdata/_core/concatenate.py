@@ -12,7 +12,6 @@ import pandas as pd
 from anndata import AnnData
 from anndata._core.merge import StrategiesLiteral, resolve_merge_strategy
 
-from spatialdata._core._utils import _find_common_table_keys
 from spatialdata._core.spatialdata import SpatialData
 from spatialdata.models import TableModel, get_table_keys
 from spatialdata.transformations import (
@@ -110,7 +109,8 @@ def concatenate(
         The key to use for the instance column in the concatenated object.
         If `None` and all instance_keys are the same, the `instance_key` is used.
     concatenate_tables
-        Whether to merge the tables in case of having the same element name.
+        Merge tables with the same name, even if some objects lack that table. Otherwise, keep them separate
+        by appending integer suffixes to repeated names, skipping names already in use.
     obs_names_make_unique
         Whether to make the `obs_names` unique by calling `AnnData.obs_names_make_unique()` on each table of the
         concatenated object. If you passed a dictionary with the suffixes as keys and the `SpatialData` objects as
@@ -124,7 +124,8 @@ def concatenate(
     attrs_merge
         How the elements of `.attrs` are selected. Uses the same set of strategies as the `uns_merge` argument of [anndata.concat](https://anndata.readthedocs.io/en/latest/generated/anndata.concat.html)
     kwargs
-        See :func:`anndata.concat` for more details.
+        Arguments for :func:`anndata.concat`. If supplying `keys`, pass one per input object. Each merged table
+        uses only the keys of the objects containing it.
 
     Returns
     -------
@@ -156,6 +157,8 @@ def concatenate(
         )
     elif merge_coordinate_systems_on_name:
         raise ValueError("`merge_coordinate_systems_on_name` can only be used if `sdatas` is a dictionary")
+    else:
+        sdatas = list(sdatas)
 
     ERROR_STR = (
         " must have unique names across the SpatialData objects to concatenate. Please pass a `dict[str, SpatialData]`"
@@ -189,22 +192,35 @@ def concatenate(
                 stacklevel=2,
             )
         merged_tables = {}
-        count_dict: dict[str, int] = defaultdict(int)
+        next_suffix: dict[str, int] = defaultdict(int)
+        reserved = {k.lower() for k in chain(key_counts, merged_images, merged_labels, merged_points, merged_shapes)}
 
         for sdata in sdatas:
             for k, v in sdata.tables.items():
-                new_key = f"{k}_{count_dict[k]}" if key_counts[k] > 1 else k
-                count_dict[k] += 1
+                new_key = k
+                if key_counts[k] > 1:
+                    suffix = next_suffix[k]
+                    while (new_key := f"{k}_{suffix}").lower() in reserved:
+                        suffix += 1
+                    next_suffix[k] = suffix + 1
+                    reserved.add(new_key.lower())
                 merged_tables[new_key] = v
     else:
-        common_keys = _find_common_table_keys(sdatas)
+        source_keys = kwargs.pop("keys", None)
+        if source_keys is None:
+            source_keys = [str(i) for i in range(len(sdatas))]
+        tables_by_name: dict[str, list[tuple[Any, AnnData]]] = defaultdict(list)
+        for source, sdata in zip(source_keys, sdatas, strict=True):
+            for name, table in sdata.tables.items():
+                tables_by_name[name].append((source, table))
+
         merged_tables = {}
-        for sdata in sdatas:
-            for k, v in sdata.tables.items():
-                if k in common_keys and merged_tables.get(k) is not None:
-                    merged_tables[k] = _concatenate_tables([merged_tables[k], v], region_key, instance_key, **kwargs)
-                else:
-                    merged_tables[k] = v
+        for name, group in tables_by_name.items():
+            if len(group) == 1:
+                merged_tables[name] = group[0][1]
+            else:
+                keys, tables = zip(*group, strict=True)
+                merged_tables[name] = _concatenate_tables(list(tables), region_key, instance_key, keys=keys, **kwargs)
 
     resolved_attrs_merge = attrs_merge if callable(attrs_merge) else resolve_merge_strategy(attrs_merge)
     attrs = resolved_attrs_merge([sdata.attrs for sdata in sdatas])
