@@ -1277,6 +1277,23 @@ def test_get_element_annotators(full_sdata):
     assert names == {"another_table", "table"}
 
 
+def test_table_region_is_not_matched_by_substring(shapes):
+    # the table annotates "circles", not the element "circle"
+    shapes["circle"] = shapes["circles"]
+    table = AnnData(
+        np.zeros((5, 1)),
+        obs=pd.DataFrame({"region": pd.Categorical(["circles"] * 5), "id": np.arange(5), "score": np.arange(5.0)}),
+    )
+    shapes["table"] = TableModel.parse(table, region="circles", region_key="region", instance_key="id")
+
+    assert get_element_annotators(shapes, "circles") == {"table"}
+    assert get_element_annotators(shapes, "circle") == set()
+
+    assert len(get_values("score", sdata=shapes, element_name="circles", table_name="table")) == 5
+    with pytest.raises(ValueError, match="score has not been found"):
+        get_values("score", sdata=shapes, element_name="circle", table_name="table")
+
+
 def test_filter_by_table_query(complex_sdata):
     """Test basic filtering functionality of filter_by_table_query."""
     sdata = complex_sdata
