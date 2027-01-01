@@ -557,3 +557,30 @@ def test_rasterize_shapes_with_table_value_key_string_agg_func():
     res_count = rasterize("s", agg_func="count", **kw).data.compute()
     assert np.allclose(res_count[0, 0, 0], 1.0)
     assert np.allclose(res_count[0, 0, 1], 1.0)
+
+
+def test_rasterize_shapes_with_table_value_key_categorical_string_agg_func():
+    shapes = ShapesModel.parse(GeoDataFrame(geometry=[box(0.1, 0.1, 0.9, 0.9), box(1.1, 0.1, 1.9, 0.9)]))
+    obs = pd.DataFrame(
+        {
+            "region": pd.Categorical(["s"] * 2),
+            "instance_id": [0, 1],
+            "cat_val": pd.Categorical(["a", "b"]),
+        }
+    )
+    table = TableModel.parse(AnnData(obs=obs), region="s", region_key="region", instance_key="instance_id")
+    sdata = SpatialData(shapes={"s": shapes}, tables={"table": table})
+    kw = {
+        "axes": ("x", "y"),
+        "min_coordinate": [0, 0],
+        "max_coordinate": [2, 1],
+        "target_coordinate_system": "global",
+        "target_width": 2,
+        "sdata": sdata,
+        "value_key": "cat_val",
+        "table_name": "table",
+        "return_single_channel": True,
+    }
+    res_first = rasterize("s", agg_func="first", **kw).data.compute()
+    assert np.allclose(res_first[0, 0, 0], 1.0)
+    assert np.allclose(res_first[0, 0, 1], 2.0)
