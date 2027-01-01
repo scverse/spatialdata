@@ -731,9 +731,14 @@ def rasterize_shapes_points(
             f"Aggregation function must be one of {', '.join(AGGREGATIONS)}. Found {agg_func}"
         )
 
-        assert agg_func == "count" or value_key is not None, f"value_key cannot be done for agg_func={agg_func}"
+        assert agg_func == "count" or value_key is not None, f"value_key cannot be None for agg_func={agg_func}"
 
-        agg_func = getattr(ds, agg_func)(column=value_key)
+        if agg_func == "count":
+            agg_func = getattr(ds, agg_func)()
+        else:
+            if data[VALUES_COLUMN].dtype == "category" and return_single_channel:
+                data[VALUES_COLUMN] = data[VALUES_COLUMN].cat.codes + 1
+            agg_func = getattr(ds, agg_func)(column=VALUES_COLUMN)
 
     cnv = ds.Canvas(plot_height=plot_height, plot_width=plot_width, x_range=x_range, y_range=y_range)
 
