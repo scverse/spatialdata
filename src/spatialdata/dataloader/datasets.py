@@ -34,7 +34,7 @@ from spatialdata.models import (
     get_model,
     get_table_keys,
 )
-from spatialdata.transformations import BaseTransformation, get_transformation, set_transformation
+from spatialdata.transformations import get_transformation
 
 __all__ = ["ImageTilesDataset"]
 
@@ -62,7 +62,9 @@ class ImageTilesDataset(Dataset[Any]):
     tile_scale
         This parameter is used to determine the size (width and height) of the tiles.
         Each tile will have size in units equal to tile_scale times the diameter of the circle that approximates (=same
-        area) the region that defines the tile.
+        area) the region that defines the tile. The diameter is measured in the target coordinate system. If the
+        transformation of the region is not isotropic, the radius is scaled by an average factor, as in
+        :func:`spatialdata.transform`.
 
         For example, suppose the regions to be multiscale labels; this is how the tiles are created:
 
@@ -249,7 +251,6 @@ class ImageTilesDataset(Dataset[Any]):
             tile_coords = _get_tile_coords(
                 circles=circles,
                 cs=cs,
-                rasterize=rasterize,
                 tile_scale=tile_scale,
                 tile_dim_in_units=tile_dim_in_units,
             )
@@ -487,29 +488,20 @@ class ImageTilesDataset(Dataset[Any]):
 def _get_tile_coords(
     circles: GeoDataFrame,
     cs: str,
-    rasterize: bool,
     tile_scale: float | None = None,
     tile_dim_in_units: float | None = None,
 ) -> pd.DataFrame:
-    """Get the (transformed) centroid of the region and the extent."""
-    transform(circles, to_coordinate_system=cs)
+    """Get the centroids of the regions and the extents of the tiles, both in the coordinate system `cs`."""
+    # extent, aka the tile size; `circles` may be the element stored in the user's object, so it is not modified
     if tile_dim_in_units is not None:
-        circles.radius = tile_dim_in_units / 2
+        extent = np.full(len(circles), tile_dim_in_units).reshape(-1, 1)
     elif tile_scale is not None:
-        circles.radius *= tile_scale
+        extent = (transform(circles, to_coordinate_system=cs).radius * 2 * tile_scale).to_numpy().reshape(-1, 1)
     else:
         raise ValueError("One of `tile_scale` and `tile_dim_in_units` must be given.")
-    # if rasterize is True, the tile dim is determined from the diameter of the circles in cs; else we need to
-    # transform the circles to the intrinsic coordinate system of the element
-    if not rasterize:
-        transformation = get_transformation(circles, to_coordinate_system=cs)
-        assert isinstance(transformation, BaseTransformation)
-        back_transformation = transformation.inverse()
-        set_transformation(circles, back_transformation, to_coordinate_system="intrinsic_of_element")
-        transform(circles, to_coordinate_system="intrinsic_of_element")
+    if np.any(extent <= 0):
+        raise ValueError("`tile_scale` and `tile_dim_in_units` must be positive.")
 
-    # extent, aka the tile size
-    extent = (circles.radius * 2).values.reshape(-1, 1)
     centroids_points = get_centroids(circles, coordinate_system=cs)
     axes = get_axes_names(centroids_points)
     centroids_numpy = centroids_points.compute().values

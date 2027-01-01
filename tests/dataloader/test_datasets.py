@@ -2,9 +2,36 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from geopandas import GeoDataFrame
+from shapely import Point, box
 
+from spatialdata import SpatialData, deepcopy
 from spatialdata.dataloader import ImageTilesDataset
 from spatialdata.datasets import blobs_annotating_element
+from spatialdata.models import Image2DModel, ShapesModel
+from spatialdata.testing import assert_spatial_data_objects_are_identical
+from spatialdata.transformations import BaseTransformation, Identity, Scale, Sequence, Translation
+
+IMAGE = np.arange(100 * 100).reshape(1, 100, 100)
+
+
+def _image_and_regions(
+    geometry: str, regions_transformation: BaseTransformation, image_transformation: BaseTransformation
+) -> SpatialData:
+    """Two regions centered in (10, 10) and (20, 20), either circles of radius 2 and 4 or squares with the same areas."""
+    if geometry == "circle":
+        regions = GeoDataFrame({"radius": [2.0, 4.0]}, geometry=[Point(10, 10), Point(20, 20)])
+    else:
+        halves = np.sqrt(np.pi) * np.array([1, 2])
+        regions = GeoDataFrame(
+            geometry=[box(c - half, c - half, c + half, c + half) for c, half in zip((10, 20), halves, strict=True)]
+        )
+    return SpatialData.init_from_elements(
+        {
+            "image": Image2DModel.parse(IMAGE, dims=("c", "y", "x"), transformations={"global": image_transformation}),
+            "regions": ShapesModel.parse(regions, transformations={"global": regions_transformation}),
+        }
+    )
 
 
 class TestImageTilesDataset:
@@ -139,3 +166,86 @@ class TestImageTilesDataset:
         else:
             tile, annot = ds[0]
         assert tile.shape == (3, 10, 10)
+
+    @pytest.mark.parametrize("rasterize", [True, False])
+    @pytest.mark.parametrize("geometry", ["circle", "square"])
+    @pytest.mark.parametrize(
+        ("transformation", "centers", "diameters"),
+        [
+            (Translation([5, 7], axes=("x", "y")), [(15, 17), (25, 27)], [4, 8]),
+            (Scale([2, 2], axes=("x", "y")), [(20, 20), (40, 40)], [8, 16]),
+            (
+                Sequence([Scale([2, 2], axes=("x", "y")), Translation([5, 7], axes=("x", "y"))]),
+                [(25, 27), (45, 47)],
+                [8, 16],
+            ),
+            # the circles become ellipses; transform() scales the radius by the average of the two factors
+            (Scale([2, 3], axes=("x", "y")), [(20, 30), (40, 60)], [10, 20]),
+        ],
+        ids=["translation", "scale", "scale_translation", "anisotropic_scale"],
+    )
+    @pytest.mark.parametrize(
+        "tile_size", [{"tile_scale": 1}, {"tile_scale": 3}, {"tile_dim_in_units": 6}], ids=["1x", "3x", "units"]
+    )
+    def test_tile_size_is_in_target_units(self, rasterize, geometry, transformation, centers, diameters, tile_size):
+        ds = ImageTilesDataset(
+            sdata=_image_and_regions(geometry, transformation, Identity()),
+            regions_to_images={"regions": "image"},
+            regions_to_coordinate_systems={"regions": "global"},
+            rasterize=rasterize,
+            rasterize_kwargs={"target_unit_to_pixels": 1} if rasterize else {},
+            **tile_size,
+        )
+        extents = [tile_size.get("tile_dim_in_units", d * tile_size.get("tile_scale", 1)) for d in diameters]
+        np.testing.assert_allclose(
+            ds.tiles_coords[["x", "y", "extent", "minx", "miny", "maxx", "maxy"]],
+            [
+                [x, y, extent, x - extent / 2, y - extent / 2, x + extent / 2, y + extent / 2]
+                for (x, y), extent in zip(centers, extents, strict=True)
+            ],
+        )
+
+        # one pixel is one target unit, so a tile is a plain crop of the image (pixel centers are at 0.5, 1.5, ...)
+        pixel_centers = np.arange(100) + 0.5
+        for i, ((x, y), extent) in enumerate(zip(centers, extents, strict=True)):
+            rows, columns = (np.flatnonzero(np.abs(pixel_centers - c) <= extent / 2) for c in (y, x))
+            np.testing.assert_array_equal(ds[i]["image"].to_numpy(), IMAGE[:, rows][:, :, columns])
+
+    def test_tile_size_with_scaled_image(self):
+        # both the regions and the image are scaled: the tiles span 16 to 24 and 32 to 48 target units, which are pixels
+        # 32 to 48 and 64 to 96
+        ds = ImageTilesDataset(
+            sdata=_image_and_regions("circle", Scale([2, 2], axes=("x", "y")), Scale([0.5, 0.5], axes=("x", "y"))),
+            regions_to_images={"regions": "image"},
+            regions_to_coordinate_systems={"regions": "global"},
+        )
+        np.testing.assert_array_equal(ds[0]["image"].to_numpy(), IMAGE[:, 32:48, 32:48])
+        np.testing.assert_array_equal(ds[1]["image"].to_numpy(), IMAGE[:, 64:96, 64:96])
+
+    @pytest.mark.parametrize("rasterize", [True, False])
+    @pytest.mark.parametrize("value", [0, -1])
+    @pytest.mark.parametrize("parameter", ["tile_scale", "tile_dim_in_units"])
+    def test_tile_size_must_be_positive(self, rasterize, value, parameter):
+        with pytest.raises(ValueError, match="must be positive"):
+            ImageTilesDataset(
+                sdata=_image_and_regions("circle", Identity(), Identity()),
+                regions_to_images={"regions": "image"},
+                regions_to_coordinate_systems={"regions": "global"},
+                rasterize=rasterize,
+                **{parameter: value},
+            )
+
+    @pytest.mark.parametrize("rasterize", [True, False])
+    @pytest.mark.parametrize("tile_size", [{"tile_scale": 3}, {"tile_dim_in_units": 6}], ids=["scale", "units"])
+    def test_sdata_is_not_modified(self, rasterize, tile_size):
+        sdata = blobs_annotating_element("blobs_circles")
+        original = deepcopy(sdata)
+        ImageTilesDataset(
+            sdata=sdata,
+            regions_to_images={"blobs_circles": "blobs_image"},
+            regions_to_coordinate_systems={"blobs_circles": "global"},
+            rasterize=rasterize,
+            table_name="table",
+            **tile_size,
+        )
+        assert_spatial_data_objects_are_identical(sdata, original)
