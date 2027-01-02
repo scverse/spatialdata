@@ -218,7 +218,7 @@ def rasterize_bins(
         image = da.map_blocks(
             channel_rasterization,
             chunks=((1,) * len(keys), *shape),
-            dtype=np.uint32,
+            dtype=dtype,
         )
     else:
         image = np.zeros((len(value_key), n_rows, n_cols))
