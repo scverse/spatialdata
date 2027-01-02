@@ -14,15 +14,15 @@ import click
 
 
 @click.command(help="Peek inside the SpatialData .zarr dataset")
-@click.argument("path", default=False, type=str)
+@click.argument("path", type=str)
 @click.argument("selection", type=click.Choice(["images", "labels", "points", "shapes", "table"]), nargs=-1)
 def peek(path: str, selection: tuple[Literal["images", "labels", "points", "shapes", "table"]]) -> None:
     """
     Peek inside the SpatialData .zarr dataset.
 
     This function takes a path to a local or remote .zarr dataset, reads and prints
-    its contents using the SpatialData library. If any ValueError is raised, it is caught and printed to the
-    terminal along with a help message.
+    its contents using the SpatialData library. If the dataset cannot be opened, a ClickException
+    is raised, printing diagnostic guidance to stderr and exiting with a non-zero exit code.
 
     Parameters
     ----------
@@ -37,17 +37,18 @@ def peek(path: str, selection: tuple[Literal["images", "labels", "points", "shap
     try:
         sdata = sd.SpatialData.read(path, selection=selection)
         print(sdata)  # noqa: T201
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         # checking if a valid path was provided is difficult given the various ways in which
         # a possibly remote path and storage access options can be specified
-        # so we just catch the ValueError and print a help message
-        print(e)  # noqa: T201
-        print(  # noqa: T201
-            f"Error: .zarr storage not found at {path}. Please specify a valid OME-NGFF spatial data (.zarr) file. "
-            "Examples "
-            '"python -m spatialdata peek data.zarr"'
-            '"python -m spatialdata peek https://remote/.../data.zarr labels table"'
+        # so we catch ValueError/OSError and raise ClickException to print diagnostics to stderr
+        msg = (
+            f"{e}\n"
+            f".zarr storage not found at {path}. Please specify a valid OME-NGFF spatial data (.zarr) file.\n"
+            "Examples:\n"
+            '  "python -m spatialdata peek data.zarr"\n'
+            '  "python -m spatialdata peek https://remote/.../data.zarr labels table"'
         )
+        raise click.ClickException(msg) from e
 
 
 @click.group()
