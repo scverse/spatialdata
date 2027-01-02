@@ -138,6 +138,9 @@ def test_rasterize_bins(geometry: str, value_key: str | list[str] | None, return
         raster_extent = get_extent(rasterized)
         assert are_extents_equal(points_extent, raster_extent, atol=2)
 
+    if value_key is None:
+        assert rasterized.dtype == rasterized.data.compute().dtype == X.dtype
+
 
 def test_rasterize_bins_invalid():
     def _get_sdata(n: int):
